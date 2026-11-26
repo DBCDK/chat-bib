@@ -254,11 +254,18 @@ async function withFilePictures(
       const inline = file.images ?? [];
       if (images && images.length > inline.length) {
         content[j] = { ...content[j], file: { ...file, images } };
-      } else if (inline.length === 0 && file.pageCount) {
+      } else if (
+        inline.length === 0 &&
+        file.pageCount &&
+        i === out.length - 1
+      ) {
         stopIfAborted();
-        // Such a file is sent only as page pictures. With none at all it
-        // would be left out as if there was no room. So stop instead. The
-        // saved copy is kept for the next try.
+        // Such a file is sent only as page pictures. This is the file the
+        // pupil just attached so it must be sent. With none at all it would
+        // be left out as if there was no room. So stop instead and keep the
+        // saved copy for the next try. A file from an older message that
+        // cannot be read is just left out. So an old file does not block a
+        // new question.
         throw new Error(PAGES_UNREADABLE);
       }
     }

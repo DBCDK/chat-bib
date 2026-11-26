@@ -88,7 +88,11 @@ import {
   FILE_ACCEPT,
   DOCX_MIME,
 } from "../utils/attachment";
-import { loadFileBlob, loadFileImages, deleteFileBlob } from "../utils/file-store";
+import {
+  loadFileBlob,
+  loadFileImages,
+  deleteFileBlob,
+} from "../utils/file-store";
 
 import dynamic from "next/dynamic";
 
@@ -967,6 +971,12 @@ function _Chat() {
     // A browser cannot show a Word file. So the viewer shows the pictures of
     // its pages that were made for the model.
     if (mime === DOCX_MIME) {
+      // A chat restored from a backup carries the pages with it. A fresh
+      // upload keeps them in IndexedDB. Use whichever is there.
+      if (viewerAttachment.images?.length) {
+        setViewerPages(viewerAttachment.images);
+        return;
+      }
       let cancelled = false;
       (id ? loadFileImages(id) : Promise.resolve(null))
         .catch(() => null)
@@ -1363,7 +1373,12 @@ function _Chat() {
     const imageNames = getMessageImageNames(userMessage);
     // Without the files the model answers about a document it never got.
     chatStore
-      .onUserInput(textContent, images, getMessageFiles(userMessage), imageNames)
+      .onUserInput(
+        textContent,
+        images,
+        getMessageFiles(userMessage),
+        imageNames,
+      )
       .then(() => setIsLoading(false));
     inputRef.current?.focus();
   };
@@ -2499,7 +2514,10 @@ function _Chat() {
                     </div>
                   ))}
                   {attachFiles.map((file, index) => (
-                    <div className={styles["attach-item"]} key={`file-${index}`}>
+                    <div
+                      className={styles["attach-item"]}
+                      key={`file-${index}`}
+                    >
                       <div
                         className={styles["attach-item-file"]}
                         title={file.name}

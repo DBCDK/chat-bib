@@ -173,8 +173,8 @@ function fitFile(
   let low = 0;
   let high = original.length - 1;
   let fit: ReturnType<typeof candidate> | undefined;
-  // Search for the longest start of the text that fits. Each try is counted
-  // as a whole because one token can cover several characters.
+  // Search for the longest start of the text that fits. The cost of each try
+  // is worked out in full because the heading and the notes change with it.
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
     const next = candidate(mid);

@@ -259,14 +259,22 @@ function fixSections(source: string) {
       ),
       titlePage: title !== undefined && !/w:val="(0|false|off)"/.test(title),
       format: /w:fmt="(\w+)"/.exec(number)?.[1] ?? "decimal",
-      start: start ? Number(start) : undefined,
+      // a page number that is far too high makes no sense so it is bounded
+      start: start ? Math.min(Number(start), 100000) : undefined,
     });
     const open = own.indexOf(">") + 1;
     const at = match.index ?? 0;
+    // Word applies A4 when a section names no page size. A file made by
+    // another program can leave the size out. Without it the whole document
+    // comes out as one very tall page so a default is put in.
+    const size = /<w:pgSz\b/.test(own)
+      ? ""
+      : '<w:pgSz w:w="11906" w:h="16838"/>';
     out +=
       xml.slice(from, at) +
       own.slice(0, open) +
       Object.values(links).join("") +
+      size +
       own.slice(open).replace(link, "");
     from = at + own.length;
     // The last paragraph of a section holds its settings. Mark it so the
@@ -913,6 +921,11 @@ type Flow = {
 };
 
 function formatNumber(value: number, format: string): string {
+  // A real page number is small. Anything else is drawn as a plain number so
+  // a bad value in the file cannot make roman or letter build a huge string.
+  if (!Number.isInteger(value) || value < 1 || value > 100000) {
+    return String(value);
+  }
   const roman = () => {
     let left = value;
     let out = "";
@@ -1336,11 +1349,15 @@ function findPictures(
     if (image.style.display !== "none") {
       const box = image.getBoundingClientRect();
       const x = box.left + box.width / 2 - left;
-      const page = Math.max(0, Math.floor(x / pitch));
+      // A header or footer is drawn once and not in a flow so its pitch is
+      // Infinity. Then there is one page and no page to take away.
+      const page = Number.isFinite(pitch)
+        ? Math.max(0, Math.floor(x / pitch))
+        : 0;
       return {
         image,
         page,
-        x: x - page * pitch,
+        x: x - page * (Number.isFinite(pitch) ? pitch : 0),
         y: box.top + box.height / 2 - top,
         width: image.offsetWidth,
         height: image.offsetHeight,
@@ -1625,7 +1642,8 @@ export async function docxToPageImages(
             `<div class="docx" style="height:0;overflow:hidden">${numbered}</div>` +
               serializer
                 .serializeToString(columns)
-                .replace(/<\/div>$/, content + "</div>"),
+                // A function so a "$" in the text is not read as a replacement.
+                .replace(/<\/div>$/, () => content + "</div>"),
           ].map(async (layer, index) => {
             const width = ((to - from) * flow.width) / zooms[index];
             const height = flow.height / zooms[index];
