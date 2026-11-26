@@ -3,13 +3,11 @@ import {
   getMessageTextContent,
   getMessageFiles,
   getMessageContentForApi,
-  withoutPagePdfs,
+  withoutPageFiles,
   isVisionModel,
   MATERIAL_TOKEN_BUDGET,
 } from "../utils";
 import { loadFileImages } from "../utils/file-store";
-import { GEMMA_REQUEST_TOO_LONG } from "../utils/gemma-request-budget";
-import { clearChatStorage } from "../utils/idb-migration";
 
 import Locale, { getLang } from "../locales";
 import { showToast } from "../components/ui-lib";
@@ -31,7 +29,6 @@ import {
 import { SearchSpeed } from "../constant";
 import {
   ClientApi,
-  ChatOptions,
   RequestMessage,
   MultimodalContent,
   FileAttachment,
@@ -40,9 +37,11 @@ import {
   TooLongError,
 } from "../client/api";
 import { ChatControllerPool } from "../client/controller";
+import { prettyObject } from "../utils/format";
 import { estimateTokenLength } from "../utils/token";
 import { nanoid } from "nanoid";
 import { createPersistStore } from "../utils/store";
+import { clearChatStorage } from "../utils/idb-migration";
 import { collectModelsWithDefaultModel } from "../utils/model";
 import { useAccessStore } from "./access";
 import { MessageRole } from "../typing";
@@ -182,19 +181,25 @@ function countMessages(msgs: ChatMessage[]) {
   );
 }
 
-// The pictures from a file are saved in IndexedDB next to the file. They are
-// not in the chat because the chat is saved again for every word of an answer.
-// Before a request they are read back and put on a copy of the messages.
-// getMessageContentForApi then leaves out what there is no room for.
+// What the pupil reads when the saved page pictures of a file cannot be read
+// back. It is also the message of the error that stops the request.
+const PAGES_UNREADABLE =
+  "Siderne i en vedhæftet fil kunne ikke indlæses. Prøv igen. Hvis det ikke hjælper, så start en ny chat og vedhæft filen igen.";
+
+// The page pictures of a PDF or Word file are saved in IndexedDB next to the
+// file. They are not in the chat because the chat is saved again for every
+// word of an answer. Before a request they are read back and put on a copy of
+// the messages. getMessageContentForApi then leaves out what there is no room
+// for.
 async function withFilePictures(
   messages: ChatMessage[],
   signal: AbortSignal,
 ): Promise<ChatMessage[]> {
-  // Only a file with picture marks in its text has saved pictures.
+  const stopIfAborted = () => {
+    if (signal.aborted) throw new AbortedError("stopped by user");
+  };
   const firstPictures = messages.findIndex((message) =>
-    getMessageFiles(message).some(
-      (file) => file.id && file.text?.includes("[Billede "),
-    ),
+    getMessageFiles(message).some((file) => file.id && file.imageCount),
   );
   if (firstPictures < 0) return messages;
   const out = messages.slice();
@@ -210,26 +215,26 @@ async function withFilePictures(
     i >= firstPictures && budget.remaining > 0;
     i -= 1
   ) {
-    if (signal.aborted) throw new Error("aborted");
+    stopIfAborted();
     const message = out[i];
     if (typeof message.content === "string") continue;
     const content = message.content.slice();
     for (let j = 0; j < content.length; j += 1) {
-      if (signal.aborted) throw new Error("aborted");
+      stopIfAborted();
       const file = content[j].file;
       if (!file?.id || done.has(file.id)) continue;
       if (file.imageTokens?.every((tokens) => tokens > budget.remaining))
         continue;
       done.add(file.id);
-      if (!file.text?.includes("[Billede ")) continue;
+      if (!file.imageCount) continue;
       // A chat restored from a backup can already hold all its pictures. Then
       // there is nothing to read.
       if (file.images?.length && file.images.length >= (file.imageCount ?? 0))
         continue;
       let images: string[] | null = null;
       if (readTime > 0) {
-        // All reads together get five seconds. Loading the tokenizer and
-        // counting run between the reads and do not use up that time.
+        // All reads together get five seconds. Counting runs between the
+        // reads and does not use up that time.
         const start = performance.now();
         let timeout: ReturnType<typeof setTimeout> | undefined;
         try {
@@ -249,63 +254,22 @@ async function withFilePictures(
       const inline = file.images ?? [];
       if (images && images.length > inline.length) {
         content[j] = { ...content[j], file: { ...file, images } };
-      } else if (inline.length === 0 && file.pdfPageCount) {
-        if (signal.aborted) throw new Error("aborted");
-        // A PDF is sent only as page pictures. With none at all it would be
-        // left out as if there was no room. So stop instead. The saved copy
-        // is kept for the next try. failureNote turns this into a Danish note.
-        throw new Error("pdf pages unreadable");
+      } else if (inline.length === 0 && file.pageCount) {
+        stopIfAborted();
+        // Such a file is sent only as page pictures. With none at all it
+        // would be left out as if there was no room. So stop instead. The
+        // saved copy is kept for the next try.
+        throw new Error(PAGES_UNREADABLE);
       }
     }
     out[i] = { ...message, content };
-    if (signal.aborted) throw new Error("aborted");
+    stopIfAborted();
     // This is the oldest message with pictures. Nothing older has to be read
     // so its room does not need to be counted.
     if (i === firstPictures) break;
     getMessageContentForApi(out[i], true, seenFileTexts, budget);
   }
   return out;
-}
-
-// Turns a failed answer into a Danish note for the pupil. The error itself is
-// logged where it is caught and never shown.
-function failureNote(error: Error): string {
-  switch (error.message) {
-    case "timeout":
-      return "(Svaret kom ikke i tide. Prøv igen.)";
-    case "empty response from server":
-      return "(Der kom ikke noget svar. Prøv igen.)";
-    case "stream failed":
-      return "(Forbindelsen blev afbrudt. Prøv igen.)";
-    case "unauthorized":
-      // The app has no login. The page gets its access token when it loads.
-      // So a reload is all a pupil can do. The locale has a text for this but
-      // it asks for an API key.
-      return "(Du har ikke adgang lige nu. Genindlæs siden, og prøv igen.)";
-    case "pdf pages unreadable":
-      return "Siderne i en vedhæftet PDF kunne ikke indlæses. Prøv igen. Hvis det ikke hjælper, så start en ny chat og vedhæft filen igen.";
-    // This is already written in Danish for the pupil.
-    case GEMMA_REQUEST_TOO_LONG:
-      return error.message;
-    default:
-      return Locale.Store.Error;
-  }
-}
-
-// Ends an answer that failed or was stopped. Returns true for a stop. A stop
-// is the pupil's choice and not a failure. It gets a note only if no text came.
-function endWithNote(botMessage: ChatMessage, error: Error): boolean {
-  // A stop is reported as exactly "aborted". Other errors can contain that
-  // word. So the whole message must match.
-  const isAborted = error.message === "aborted";
-  if (isAborted) {
-    if (!botMessage.content) botMessage.content = "(Svaret blev stoppet.)";
-  } else {
-    botMessage.content +=
-      (botMessage.content ? "\n\n" : "") + failureNote(error);
-  }
-  botMessage.streaming = false;
-  return isAborted;
 }
 
 // Finds where the short term history starts. The limit counts messages that
@@ -684,7 +648,14 @@ export const useChatStore = createPersistStore(
             ChatControllerPool.remove(target.id, botMessage.id);
           },
           onError(error) {
-            const isAborted = endWithNote(botMessage, error);
+            const isAborted = error.message.includes("aborted");
+            botMessage.content +=
+              "\n\n" +
+              prettyObject({
+                error: true,
+                message: error.message,
+              });
+            botMessage.streaming = false;
             userMessage.isError = !isAborted;
             botMessage.isError = !isAborted;
             set((state) => ({ sessions: state.sessions.slice() }));
@@ -1096,7 +1067,14 @@ export const useChatStore = createPersistStore(
               messagesToSend = withPictures;
               send();
             })
-            .catch(onChatError);
+            .catch((error: Error) => {
+              // Nothing was asked yet. So asking again would not help. The
+              // pupil reads what to do in place of an answer.
+              if (error.message === PAGES_UNREADABLE) {
+                botMessage.content = PAGES_UNREADABLE;
+              }
+              onChatError(error);
+            });
         } else {
           send();
         }
@@ -1231,8 +1209,8 @@ export const useChatStore = createPersistStore(
           api = new ClientApi(ModelProvider.GPT);
         }
 
-        // A title or summary never loads PDF pages. See withoutPagePdfs.
-        const messages = withoutPagePdfs(session.messages);
+        // A title or summary never loads page pictures. See withoutPageFiles.
+        const messages = withoutPageFiles(session.messages);
 
         // should summarize topic after chating more than 10 or 50 words
         const SUMMARIZE_MIN_LEN = env.APP === "skolegpt" ? 10 : 50;
@@ -1349,8 +1327,6 @@ export const useChatStore = createPersistStore(
           await clearChatStorage();
           location.reload();
         } catch {
-          // Nothing is saved in this tab once a delete has started (see
-          // "wiping" in idb-migration.ts), so the user has to reload.
           showToast(
             "Kunne ikke slette alle data, og intet bliver gemt nu. Genindlæs siden og prøv igen.",
             { text: "Genindlæs", onClick: () => location.reload() },

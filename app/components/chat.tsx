@@ -745,17 +745,17 @@ function fileTypeLabel(file: { mime: string; name: string }): string {
   return ext.slice(0, 4) || "FIL";
 }
 
-function pdfCoverageWarnings(
+function pageCoverageWarnings(
   files: FileAttachment[],
   coverage: AttachmentCoverage,
 ): string[] {
   // One entry per file so the positions match. No warning gives "".
   return files.map((file, index) => {
-    if (!file.pdfPageCount) return "";
+    if (!file.pageCount) return "";
     const pages = coverage.files[index]?.images ?? 0;
-    if (pages >= file.pdfPageCount) return "";
+    if (pages >= file.pageCount) return "";
     return pages > 0
-      ? `${file.name}: SkoleGPT kan kun se de første ${pages} af ${file.pdfPageCount} sider.`
+      ? `${file.name}: SkoleGPT kan kun se de første ${pages} af ${file.pageCount} sider.`
       : `${file.name}: SkoleGPT kan ikke se nogen sider fra filen. Fjern andre vedhæftninger for at få plads.`;
   });
 }
@@ -781,30 +781,6 @@ function ErrorInfo(props: { info: string }) {
           {props.info}
         </div>
       )}
-    </>
-  );
-}
-
-// Shows a Word file's text and puts each saved picture back where its
-// "[Billede N]" mark is. A mark whose picture was not saved stays as text.
-function DocxView(props: { text: string; images: string[] }) {
-  const parts = props.text.split(/(\[Billede \d+\])/g);
-  return (
-    <>
-      {parts.map((part, index) => {
-        const match = /^\[Billede (\d+)\]$/.exec(part);
-        const image = match ? props.images[Number(match[1]) - 1] : undefined;
-        return image ? (
-          <img
-            key={index}
-            className={styles["attachment-viewer-docx-image"]}
-            src={image}
-            alt=""
-          />
-        ) : (
-          <span key={index}>{part}</span>
-        );
-      })}
     </>
   );
 }
@@ -948,25 +924,31 @@ function _Chat() {
   const [attachmentNotice, setAttachmentNotice] = useState<{
     source: typeof attachments;
     messages: string[];
-    error?: string;
   }>();
   useEffect(() => {
-    if (!attachments.files.some((file) => file.pdfPageCount)) {
+    if (!attachments.files.some((file) => file.pageCount)) {
       setAttachmentNotice(undefined);
       return;
     }
     if (env.APP !== "skolegpt" || uploading) return;
     // Count again when a file or picture is added or removed. That changes how
-    // many PDF pages fit. An old count must not be shown for a newer draft.
+    // many pages fit. An old count must not be shown for a newer draft.
     const coverage = getAttachmentCoverage(
       attachments.files,
       attachments.images.map(imageTokensFromUrl),
     );
     setAttachmentNotice({
       source: attachments,
-      messages: pdfCoverageWarnings(attachments.files, coverage),
+      messages: pageCoverageWarnings(attachments.files, coverage),
     });
   }, [attachments, uploading]);
+  // One warning per attached file and "" for none. Not shown while a file is
+  // being read or for a draft that has changed since they were counted.
+  const fileWarnings =
+    (!uploading &&
+      attachmentNotice?.source === attachments &&
+      attachmentNotice.messages) ||
+    [];
   const [isDragging, setIsDragging] = useState(false);
   const [viewerAttachment, setViewerAttachment] =
     useState<FileAttachment | null>(null);
@@ -974,21 +956,23 @@ function _Chat() {
   // PDF. Both are set together. So the sandbox setting of one file is never
   // used with the link of another.
   const [viewer, setViewer] = useState({ url: "", isPdf: false });
-  // The saved pictures of the open Word file, read back so they can be put
-  // where their marks are in the text.
-  const [viewerDocxImages, setViewerDocxImages] = useState<string[]>([]);
+  // The saved page pictures of the open Word file. undefined while they are
+  // being read.
+  const [viewerPages, setViewerPages] = useState<string[]>();
   useEffect(() => {
     setViewer({ url: "", isPdf: false });
-    setViewerDocxImages([]);
+    setViewerPages(undefined);
     if (!viewerAttachment) return;
     const { url, id, mime } = viewerAttachment;
-    // a Word file is shown as its text with its saved pictures put back in
+    // A browser cannot show a Word file. So the viewer shows the pictures of
+    // its pages that were made for the model.
     if (mime === DOCX_MIME) {
-      if (!id) return;
       let cancelled = false;
-      loadFileImages(id).then((images) => {
-        if (!cancelled) setViewerDocxImages(images ?? []);
-      });
+      (id ? loadFileImages(id) : Promise.resolve(null))
+        .catch(() => null)
+        .then((images) => {
+          if (!cancelled) setViewerPages(images ?? []);
+        });
       return () => {
         cancelled = true;
       };
@@ -1686,7 +1670,7 @@ function _Chat() {
                 coverage.files[checked.files.length]?.included ?? false;
               if (!included) {
                 problems.push(
-                  `${file.name} kunne ikke vedhæftes. Der er ikke plads til ${result.pdfPageCount ? "flere sider" : "filens indhold"}. Send de vedhæftede filer først, eller fjern en af dem.`,
+                  `${file.name} kunne ikke vedhæftes. Der er ikke plads til ${result.pageCount ? "flere sider" : "filens indhold"}. Send de vedhæftede filer først, eller fjern en af dem.`,
                 );
                 continue;
               }
@@ -2474,208 +2458,187 @@ function _Chat() {
                 setShowFeedback={setShowFeedback}
               />
             }
-              <label
-                className={`${styles["chat-input-panel-inner"]} ${
-                  hasAttachments ? styles["chat-input-panel-inner-attach"] : ""
-                }`}
-                htmlFor="chat-input"
-              >
-                {hasAttachments && (
-                  <div className={styles["attach-list"]}>
-                    {attachImages.map((image, index) => (
-                      <div
-                        className={styles["attach-item"]}
-                        key={`img-${index}`}
+            <label
+              className={`${styles["chat-input-panel-inner"]} ${
+                hasAttachments ? styles["chat-input-panel-inner-attach"] : ""
+              }`}
+              htmlFor="chat-input"
+            >
+              {hasAttachments && (
+                <div className={styles["attach-list"]}>
+                  {attachImages.map((image, index) => (
+                    <div className={styles["attach-item"]} key={`img-${index}`}>
+                      <img
+                        className={styles["attach-item-image"]}
+                        src={image}
+                        alt=""
+                        title={attachImageNames[index] || undefined}
+                        onClick={() =>
+                          openImageViewer(image, attachImageNames[index])
+                        }
+                      />
+                      <button
+                        type="button"
+                        className={styles["attach-remove"]}
+                        title="Fjern"
+                        onClick={() => {
+                          const current = attachmentsRef.current;
+                          updateAttachments({
+                            ...current,
+                            images: current.images.filter(
+                              (_, i) => i !== index,
+                            ),
+                            imageNames: current.imageNames.filter(
+                              (_, i) => i !== index,
+                            ),
+                          });
+                        }}
                       >
-                        <img
-                          className={styles["attach-item-image"]}
-                          src={image}
-                          alt=""
-                          title={attachImageNames[index] || undefined}
-                          onClick={() =>
-                            openImageViewer(image, attachImageNames[index])
-                          }
-                        />
+                        <PlusIcon />
+                      </button>
+                    </div>
+                  ))}
+                  {attachFiles.map((file, index) => (
+                    <div className={styles["attach-item"]} key={`file-${index}`}>
+                      <div
+                        className={styles["attach-item-file"]}
+                        title={file.name}
+                        onClick={() => setViewerAttachment(file)}
+                      >
+                        {file.preview ? (
+                          <>
+                            <img
+                              className={styles["attach-item-file-preview"]}
+                              src={file.preview}
+                              alt=""
+                            />
+                            <span className={styles["attach-item-file-badge"]}>
+                              {fileTypeLabel(file)}
+                            </span>
+                          </>
+                        ) : (
+                          <span className={styles["attach-item-file-label"]}>
+                            {fileTypeLabel(file)}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className={styles["attach-remove"]}
+                        title="Fjern"
+                        onClick={() => {
+                          if (file.id) deleteFileBlob(file.id);
+                          updateAttachments({
+                            ...attachmentsRef.current,
+                            files: attachmentsRef.current.files.filter(
+                              (attached) => attached !== file,
+                            ),
+                          });
+                        }}
+                      >
+                        <PlusIcon />
+                      </button>
+                      {fileWarnings[index] && (
                         <button
                           type="button"
-                          className={styles["attach-remove"]}
-                          title="Fjern"
-                          onClick={() => {
-                            const current = attachmentsRef.current;
-                            updateAttachments({
-                              ...current,
-                              images: current.images.filter(
-                                (_, i) => i !== index,
-                              ),
-                              imageNames: current.imageNames.filter(
-                                (_, i) => i !== index,
-                              ),
-                            });
+                          className={styles["attach-warning"]}
+                          title={fileWarnings[index]}
+                          aria-label={fileWarnings[index]}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            showToast(fileWarnings[index], undefined, 9000);
                           }}
                         >
-                          <PlusIcon />
+                          <svg
+                            viewBox="0 0 24 24"
+                            aria-hidden="true"
+                            focusable="false"
+                          >
+                            <path d="M10.3 4.3a2 2 0 0 1 3.4 0l7.4 12.8a2 2 0 0 1-1.7 3H4.6a2 2 0 0 1-1.7-3Z" />
+                            <path d="M12 9v4m0 3h.01" />
+                          </svg>
                         </button>
-                      </div>
-                    ))}
-                    {attachFiles.map((file, index) => {
-                      const warning =
-                        !uploading &&
-                        attachmentNotice?.source === attachments &&
-                        attachmentNotice.messages[index];
-                      return (
-                        <div
-                          className={styles["attach-item"]}
-                          key={file.id || `file-${index}`}
-                        >
-                          <div
-                            className={styles["attach-item-file"]}
-                            title={file.name}
-                            onClick={() => setViewerAttachment(file)}
-                          >
-                            {file.preview ? (
-                              <>
-                                <img
-                                  className={styles["attach-item-file-preview"]}
-                                  src={file.preview}
-                                  alt=""
-                                />
-                                <span
-                                  className={styles["attach-item-file-badge"]}
-                                >
-                                  {fileTypeLabel(file)}
-                                </span>
-                              </>
-                            ) : (
-                              <span
-                                className={styles["attach-item-file-label"]}
-                              >
-                                {fileTypeLabel(file)}
-                              </span>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            className={styles["attach-remove"]}
-                            title="Fjern"
-                            onClick={() => {
-                              if (file.id) deleteFileBlob(file.id);
-                              updateAttachments({
-                                ...attachmentsRef.current,
-                                files: attachmentsRef.current.files.filter(
-                                  (attached) => attached !== file,
-                                ),
-                              });
-                            }}
-                          >
-                            <PlusIcon />
-                          </button>
-                          {warning && (
-                            <button
-                              type="button"
-                              className={styles["attach-warning"]}
-                              title={warning}
-                              aria-label={warning}
-                              onClick={(event) => {
-                                event.preventDefault();
-                                showToast(warning, undefined, 9000);
-                              }}
-                            >
-                              <svg
-                                viewBox="0 0 24 24"
-                                aria-hidden="true"
-                                focusable="false"
-                              >
-                                <path d="M10.3 4.3a2 2 0 0 1 3.4 0l7.4 12.8a2 2 0 0 1-1.7 3H4.6a2 2 0 0 1-1.7-3Z" />
-                                <path d="M12 9v4m0 3h.01" />
-                              </svg>
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                    {!uploading &&
-                      attachmentNotice?.source === attachments &&
-                      attachmentNotice.error && (
-                        <div className={styles["attach-notice"]} role="status">
-                          {attachmentNotice.error}
-                        </div>
-                      )}
-                  </div>
-                )}
-                <div className={styles["chat-input-field"]}>
-                  {canAttach && (
-                    <div
-                      className={styles["chat-input-attach"]}
-                      onClick={(e) => {
-                        // the button sits inside the input's label, so stop the
-                        // click from also focusing the text field
-                        e.preventDefault();
-                        if (!uploading) uploadImage();
-                      }}
-                      role="button"
-                      aria-label="Vedhæft fil"
-                      title={Locale.Chat.InputActions.UploadImage}
-                    >
-                      {uploading ? (
-                        <LoadingButtonIcon style={{ width: 24, height: 24 }} />
-                      ) : (
-                        <AttachIcon style={{ width: 24, height: 24 }} />
                       )}
                     </div>
-                  )}
-                  <textarea
-                    id="chat-input"
-                    ref={inputRef}
-                    className={styles["chat-input"]}
-                    placeholder={Locale.Chat.Input(submitKey)}
-                    onInput={(e) => onInput(e.currentTarget.value)}
-                    value={userInput}
-                    onKeyDown={onInputKeyDown}
-                    onFocus={() => {
-                      if (
-                        !(
-                          session.multiLlmChildren &&
-                          session.multiLlmChildren.length > 0
-                        )
-                      ) {
-                        scrollToBottom();
-                      }
-                    }}
-                    onClick={() => {
-                      if (
-                        !(
-                          session.multiLlmChildren &&
-                          session.multiLlmChildren.length > 0
-                        )
-                      ) {
-                        scrollToBottom();
-                      }
-                    }}
-                    onPaste={handlePaste}
-                    rows={inputRows}
-                    autoFocus={autoFocus}
-                    style={{
-                      fontSize: config.fontSize,
-                    }}
-                  />
+                  ))}
                 </div>
-                {env.ENABLE_TTSASR && (
-                  <RecorderIcon
-                    onTranscribed={onInput}
-                    className={styles["chat-input-mic"]}
-                  />
+              )}
+              <div className={styles["chat-input-field"]}>
+                {canAttach && (
+                  <div
+                    className={styles["chat-input-attach"]}
+                    onClick={(e) => {
+                      // the button is inside the input's <label>; don't let
+                      // the click also focus the text field
+                      e.preventDefault();
+                      if (!uploading) uploadImage();
+                    }}
+                    role="button"
+                    aria-label="Vedhæft fil"
+                    title={Locale.Chat.InputActions.UploadImage}
+                  >
+                    {uploading ? (
+                      <LoadingButtonIcon style={{ width: 24, height: 24 }} />
+                    ) : (
+                      <AttachIcon style={{ width: 24, height: 24 }} />
+                    )}
+                  </div>
                 )}
-                <IconButton
-                  icon={<SendArrowIcon />}
-                  className={`${styles["chat-input-send"]} ${
-                    userInput.trim() ? styles["chat-input-send-active"] : ""
-                  }`}
-                  type="primary"
+                <textarea
+                  id="chat-input"
+                  ref={inputRef}
+                  className={styles["chat-input"]}
+                  placeholder={inputPlaceholder}
+                  onBlur={() => setShowInputHints(false)}
+                  onInput={(e) => onInput(e.currentTarget.value)}
+                  value={userInput}
+                  onKeyDown={onInputKeyDown}
+                  onFocus={() => {
+                    if (
+                      !(
+                        session.multiLlmChildren &&
+                        session.multiLlmChildren.length > 0
+                      )
+                    ) {
+                      scrollToBottom();
+                    }
+                  }}
                   onClick={() => {
-                    doSubmit(userInput);
+                    setShowInputHints(true);
+                    if (
+                      !(
+                        session.multiLlmChildren &&
+                        session.multiLlmChildren.length > 0
+                      )
+                    ) {
+                      scrollToBottom();
+                    }
+                  }}
+                  onPaste={handlePaste}
+                  rows={inputRows}
+                  autoFocus={autoFocus}
+                  style={{
+                    fontSize: config.fontSize,
                   }}
                 />
-              </label>
+              </div>
+              {env.ENABLE_TTSASR && (
+                <RecorderIcon
+                  onTranscribed={onInput}
+                  className={styles["chat-input-mic"]}
+                />
+              )}
+              <IconButton
+                icon={<SendArrowIcon />}
+                className={`${styles["chat-input-send"]} ${
+                  userInput.trim() ? styles["chat-input-send-active"] : ""
+                }`}
+                type="primary"
+                onClick={() => {
+                  doSubmit(userInput);
+                }}
+              />
+            </label>
           </div>
         </div>
       )}
@@ -2709,21 +2672,26 @@ function _Chat() {
             onClose={() => setViewerAttachment(null)}
           >
             <div className={styles["attachment-viewer"]}>
-              {/* A browser cannot show a Word file as is. So the viewer shows
-                  the text that was read from it for the model, with the saved
-                  pictures put back where their marks are. The text is saved
-                  with the chat, so it still works when the saved file is gone. */}
               {viewerAttachment.mime === DOCX_MIME ? (
-                <div className={styles["attachment-viewer-text"]}>
-                  {viewerAttachment.text ? (
-                    <DocxView
-                      text={viewerAttachment.text}
-                      images={viewerDocxImages}
-                    />
-                  ) : (
-                    "Dokumentet kan ikke vises."
-                  )}
-                </div>
+                // The pages of a Word file as they were drawn for the model.
+                // Nothing is shown while they are being read.
+                viewerPages?.length === 0 ? (
+                  <p>Filen kan ikke længere vises.</p>
+                ) : (
+                  <div className={styles["attachment-viewer-pages"]}>
+                    {viewerPages?.map((page, index) => (
+                      <img key={index} src={page} alt={`Side ${index + 1}`} />
+                    ))}
+                    {viewerPages &&
+                      viewerPages.length <
+                        (viewerAttachment.pageCount ?? 0) && (
+                        <p>
+                          Kun de første {viewerPages.length} af{" "}
+                          {viewerAttachment.pageCount} sider vises.
+                        </p>
+                      )}
+                  </div>
+                )
               ) : !viewer.url ? (
                 <p>Filen kan ikke længere vises.</p>
               ) : viewerAttachment.mime.startsWith("image/") ? (

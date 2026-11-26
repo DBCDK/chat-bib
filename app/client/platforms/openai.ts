@@ -1,6 +1,6 @@
 "use client";
 
-import { assertGemmaRequestFits } from "../../utils/gemma-request-budget";
+import { gemmaRequestFits } from "../../utils/gemma-request-budget";
 import {
   ApiPath,
   DEFAULT_API_HOST,
@@ -20,6 +20,7 @@ import {
   MultimodalContent,
   AbortedError,
   RetryableError,
+  TooLongError,
   toStreamError,
 } from "../api";
 import Locale from "../../locales";
@@ -62,10 +63,20 @@ function mergeSystemPrompts(messages: RequestPayload["messages"]) {
   const systemPrompts = messages.filter((m) => m.role === "system");
   if (systemPrompts.length <= 1) return messages;
 
-  const mergedSystemPrompt = systemPrompts
-    .map((m) => m.content)
-    .filter((content): content is string => typeof content === "string")
-    .join("\n\n");
+  const contents = systemPrompts.map((m) => m.content);
+  const mergedSystemPrompt = contents.every(
+    (content): content is string => typeof content === "string",
+  )
+    ? contents.join("\n\n")
+    : contents.flatMap<MultimodalContent>((content, index) => {
+        // A system prompt with an attached file is a list of text and
+        // pictures. Keep them all.
+        const parts: MultimodalContent[] =
+          typeof content === "string"
+            ? [{ type: "text", text: content }]
+            : content;
+        return index === 0 ? parts : [{ type: "text", text: "\n\n" }, ...parts];
+      });
 
   return [
     {
@@ -179,8 +190,12 @@ export class ChatGPTApi implements LLMApi {
       // Gemma has a fixed context. Stop a request that would not fit before it
       // is sent, so a large attachment gets a clear message instead of a
       // silent empty answer.
-      if (env.APP === "skolegpt" && model === "google/gemma-4-26B-A4B-it") {
-        assertGemmaRequestFits(requestPayload.messages);
+      if (
+        env.APP === "skolegpt" &&
+        model === "google/gemma-4-26B-A4B-it" &&
+        !gemmaRequestFits(requestPayload.messages)
+      ) {
+        throw new TooLongError("request too long for the model context");
       }
       const chatPath = this.path(OpenaiPath.ChatPath);
       const chatPayload = {

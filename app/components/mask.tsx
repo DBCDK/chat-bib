@@ -1114,8 +1114,7 @@ export function MaskPage() {
     closeMaskModal();
   };
 
-  const downloadMask = (mask: Mask) =>
-    downloadMasks(mask, `${mask.name}.json`);
+  const downloadMask = (mask: Mask) => downloadMasks(mask, `${mask.name}.json`);
   const cloneMask = (mask: Mask) => {
     navigate(Path.Masks);
     maskStore.create(mask);

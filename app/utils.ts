@@ -190,7 +190,7 @@ export function isMacOS(): boolean {
   return false;
 }
 
-// In their own file so the tokenizer worker can use them without React.
+// In their own file so the request size check can use them without React.
 export {
   getMessageTextContent,
   getMessageImages,
@@ -198,7 +198,7 @@ export {
   getMessageFiles,
   getMessageContentForApi,
   foldContentsForApi,
-  withoutPagePdfs,
+  withoutPageFiles,
   isAttachmentBudgetFull,
   MATERIAL_TOKEN_BUDGET,
 } from "./utils/message-content";

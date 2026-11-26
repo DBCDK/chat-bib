@@ -60,15 +60,15 @@ export function getMessageFiles(message: RequestMessage): FileAttachment[] {
   return files;
 }
 
-// Takes the PDFs that are sent as page pictures out of the messages. A title
+// Takes the files that are sent as page pictures out of the messages. A title
 // or summary request never loads those pictures. Without this the request
-// builder would report such a PDF as left out for lack of room. Other files
+// builder would report such a file as left out for lack of room. Other files
 // and the pupil's own pictures stay.
-export function withoutPagePdfs<T extends RequestMessage>(messages: T[]): T[] {
+export function withoutPageFiles<T extends RequestMessage>(messages: T[]): T[] {
   return messages.map((message) => {
     if (typeof message.content === "string") return message;
     const content = message.content.filter(
-      (part) => !(part.type === "file" && part.file?.pdfPageCount),
+      (part) => !(part.type === "file" && part.file?.pageCount),
     );
     return content.length === message.content.length
       ? message
@@ -100,70 +100,55 @@ export function imageCost(tokens?: number): number {
     : IMAGE_TOKENS;
 }
 
-function highestPictureNumber(text: string): number {
-  let highest = 0;
-  for (const mark of text.matchAll(/\[Billede (\d+)\]/g)) {
-    highest = Math.max(highest, Number(mark[1]));
-  }
-  return highest;
-}
-
+// What the model reads about a file before its text or its page pictures.
+// "sent" is how many pages are sent.
 function filePart(
   file: FileAttachment,
   name: string,
   text: string,
-  pictures: number,
   sent: number,
 ): string {
-  if (file.pdfPageCount) {
-    // The saved text of such a PDF is not sent. Its page marks are for the
-    // app's own use. The model gets a caption with each page picture.
+  if (file.pageCount) {
+    // The model gets a caption with each page picture.
     const availability =
-      sent < file.pdfPageCount
-        ? `Kun de første ${sent} af ${file.pdfPageCount} sider er med. Resten er ikke tilgængelig.\n`
+      sent < file.pageCount
+        ? `Kun de første ${sent} af ${file.pageCount} sider er med. Resten er ikke tilgængelig.\n`
         : "";
     return (
       `Uploadet materiale "${name}":\n${availability}` +
-      "Sidetallene nedenfor følger rækkefølgen i PDF-filen. Brug dem, når du henviser til dokumentets sider.\n"
+      "Sidetallene nedenfor følger rækkefølgen i filen. Brug dem, når du henviser til dokumentets sider.\n"
     );
   }
-  let note = "";
-  if (file.text?.includes("[Billede ")) {
-    if (sent === 0)
-      note = "Billederne fra filen er ikke vedhæftet her, kun teksten.\n";
-    else if (sent < (file.imageCount ?? pictures))
-      note = `Billede 1 til ${sent} fra filen er vedhæftet for sig efter teksten. Resten er ikke vedhæftet.\n`;
-    else
-      note =
-        "Billederne fra filen er vedhæftet for sig efter teksten og nummereret. [Billede N] i teksten viser, hvor billede N hører til.\n";
-  }
-  if (text.length < (file.text?.length ?? 0))
-    note +=
-      "Der er ikke plads til hele filen her, så kun begyndelsen er med. Sig det, hvis du bliver spurgt om resten.\n";
+  const note =
+    text.length < (file.text?.length ?? 0)
+      ? "Der er ikke plads til hele filen her, så kun begyndelsen er med. Sig det, hvis du bliver spurgt om resten.\n"
+      : "";
   return `Uploadet materiale "${name}":\n${note}${text}`;
 }
 
-function fitFileText(
+// Finds how much of a file fits in the room that is left. That is the first
+// pages of a file sent as page pictures and the start of the text of any
+// other file.
+function fitFile(
   file: FileAttachment,
   name: string,
   pictureCosts: number[],
   room: number,
-  count: (text: string) => number,
   countPart: (text: string, images: number) => number,
 ): { text: string; images: number } | undefined {
   if (room <= 0) return;
-  const original = file.text ?? "";
-  // The saved text of a page picture PDF is not sent. So it needs no room.
-  const wantText = file.pdfPageCount ? 0 : count(original);
-  const half = Math.floor(room / 2);
-  const roomForPictures = room - Math.min(wantText, half);
-  let imageLimit = 0;
-  while (
-    imageLimit + 1 < pictureCosts.length &&
-    pictureCosts[imageLimit + 1] <= roomForPictures
-  ) {
-    imageLimit += 1;
+  if (file.pageCount) {
+    let images = pictureCosts.length - 1;
+    while (
+      images > 0 &&
+      (pictureCosts[images] > room ||
+        countPart(filePart(file, name, "", images), images) > room)
+    ) {
+      images -= 1;
+    }
+    return images > 0 ? { text: "", images } : undefined;
   }
+  const original = file.text ?? "";
 
   function candidate(end: number) {
     // Do not cut between the two halves of a character like an emoji.
@@ -173,31 +158,17 @@ function fitFileText(
     }
     let text = original.slice(0, end);
     if (end < original.length) {
-      const pageEnd = text.lastIndexOf("\n\n");
-      if (pageEnd > text.length * 0.9) text = text.slice(0, pageEnd);
-      // Do not leave half a picture mark at the end. A bracket that is not
-      // part of a mark is normal text and stays.
-      const bracket = text.lastIndexOf("[");
-      const mark =
-        bracket < 0 ? null : /^\[Billede \d+\]/.exec(original.slice(bracket));
-      if (mark && bracket + mark[0].length > text.length)
-        text = text.slice(0, bracket);
+      const paragraphEnd = text.lastIndexOf("\n\n");
+      if (paragraphEnd > text.length * 0.9) text = text.slice(0, paragraphEnd);
     }
-    const images = Math.min(imageLimit, highestPictureNumber(text));
-    const cost = countPart(
-      filePart(file, name, text, pictureCosts.length - 1, images),
-      images,
-    );
-    return { text, images, cost };
+    return {
+      text,
+      images: 0,
+      cost: countPart(filePart(file, name, text, 0), 0),
+    };
   }
 
-  let whole = candidate(original.length);
-  // A short text is never cut to make room for pictures. Send one picture
-  // fewer until it all fits.
-  while (wantText <= half && whole.cost > room && imageLimit > 0) {
-    imageLimit -= 1;
-    whole = candidate(original.length);
-  }
+  const whole = candidate(original.length);
   if (whole.cost <= room) return whole;
   let low = 0;
   let high = original.length - 1;
@@ -229,7 +200,6 @@ export type AttachmentCoverage = {
 export function getAttachmentCoverage(
   files: FileAttachment[],
   pictureCount: number | number[],
-  countTokens?: (text: string) => number,
 ): AttachmentCoverage {
   const costs = Array.isArray(pictureCount)
     ? pictureCount.map(imageCost)
@@ -255,7 +225,6 @@ export function getAttachmentCoverage(
     true,
     new Set(),
     budget,
-    countTokens,
     coverage,
   );
   return { remaining: budget.remaining, files: coverage };
@@ -264,7 +233,6 @@ export function getAttachmentCoverage(
 export function isAttachmentBudgetFull(
   files: FileAttachment[],
   pictureCount: number | number[],
-  countTokens?: (text: string) => number,
 ): boolean {
   if (files.length === 0) {
     const costs = Array.isArray(pictureCount)
@@ -274,7 +242,7 @@ export function isAttachmentBudgetFull(
       costs.reduce((total, cost) => total + cost, 0) >= MATERIAL_TOKEN_BUDGET
     );
   }
-  return getAttachmentCoverage(files, pictureCount, countTokens).remaining <= 0;
+  return getAttachmentCoverage(files, pictureCount).remaining <= 0;
 }
 
 // Builds what is sent to the model for one message. The text of attached
@@ -290,13 +258,11 @@ export function getMessageContentForApi(
   keepImages = true,
   seenFileTexts?: Set<string>,
   budget?: { remaining: number },
-  countTokens?: (text: string) => number,
   coverage?: AttachmentCoverage["files"],
 ): string | MultimodalContent[] {
   if (typeof message.content === "string") {
     return message.content;
   }
-  const count = countTokens ?? textTokens;
   let text = getMessageTextContent(message);
   const materialParts: string[] = [];
   let materialCost = 0;
@@ -323,10 +289,10 @@ export function getMessageContentForApi(
   for (const f of getMessageFiles(message)) {
     const covered = { images: 0, included: false };
     coverage?.push(covered);
-    if (!f.text) continue;
-    // A PDF sent as page pictures is no use to a request without pictures.
+    if (!f.text && !f.pageCount) continue;
+    // A file sent as page pictures is no use to a request without pictures.
     // Leave it out without a note about missing room.
-    if (f.pdfPageCount && !keepImages) continue;
+    if (f.pageCount && !keepImages) continue;
     let name = f.name;
     if (seenFileTexts) {
       // Send each file only once per request. A pinned message is in the
@@ -343,26 +309,18 @@ export function getMessageContentForApi(
       if (sameName > 1) name = `${f.name} (${sameName})`;
     }
     tried += 1;
-    const pictures = (keepImages && f.images) || [];
-    let fileText = f.text;
+    // Only a file sent as page pictures has pictures. Picture 1 is page 1.
+    const pictures = (f.pageCount && f.images) || [];
+    let fileText = f.pageCount ? "" : f.text ?? "";
     let sendPictures = pictures.length;
     // Each picture gets a caption. Only the first one names the file because a
-    // long file name on every page would cost room for several pages. A page
-    // number is only read from a mark that starts a paragraph.
-    const captions = pictures.map((_, i) => {
-      const n = i + 1;
-      const page = new RegExp(
-        `(?:^|\\n\\n)Side (\\d+) \\[Billede ${n}\\]`,
-      ).exec(fileText);
-      const from = i === 0 ? ` fra "${name}"` : "";
-      if (f.pdfPageCount) return `Side ${page?.[1] ?? n}${from}:`;
-      return page
-        ? `Billede ${n}${from} (side ${page[1]}):`
-        : `Billede ${n}${from}:`;
-    });
+    // long file name on every page would cost room for several pages.
+    const captions = pictures.map(
+      (_, i) => `Side ${i + 1}${i === 0 ? ` fra "${name}"` : ""}:`,
+    );
     const pictureCosts = [0];
     for (let i = 0; i < pictures.length; i += 1) {
-      const cost = imageCost(f.imageTokens?.[i]) + count(captions[i]);
+      const cost = imageCost(f.imageTokens?.[i]) + textTokens(captions[i]);
       pictureCosts.push(pictureCosts[i] + cost);
     }
     const previous = materialParts.join("\n\n");
@@ -382,36 +340,23 @@ export function getMessageContentForApi(
       const caption = firstCaption || (images > 0 ? captions[0] : "");
       const mergeCaption = ownSent === 0 && caption;
       return (
-        count(joined + (mergeCaption || "")) +
+        textTokens(joined + (mergeCaption || "")) +
         pictureCost +
         pictureCosts[images] -
-        (mergeCaption ? count(caption) : 0) -
+        (mergeCaption ? textTokens(caption) : 0) -
         materialCost
       );
     };
     if (budget) {
-      const fit = fitFileText(
-        f,
-        name,
-        pictureCosts,
-        budget.remaining,
-        count,
-        countPart,
-      );
+      const fit = fitFile(f, name, pictureCosts, budget.remaining, countPart);
       if (!fit) continue;
       fileText = fit.text;
       sendPictures = fit.images;
     }
-    // Only send pictures that the text still has a mark for. Without a mark
-    // nothing tells the model where a picture belongs. The highest mark number
-    // decides because a text can point back to an earlier picture.
-    sendPictures = Math.min(sendPictures, highestPictureNumber(fileText));
-    // No page of the PDF fits. Skip it so it counts as left out for lack of
-    // room.
-    if (f.pdfPageCount && sendPictures === 0) continue;
-    // Nothing of the file fits. A heading alone would say nothing so skip it.
+    // The pages of the file could not be loaded. A heading alone would say
+    // nothing. Skip it so it counts as left out.
     if (!fileText && sendPictures === 0) continue;
-    const part = filePart(f, name, fileText, pictures.length, sendPictures);
+    const part = filePart(f, name, fileText, sendPictures);
     // the heading and the note cost tokens too and add up with many files
     const cost = countPart(part, sendPictures);
     if (budget) budget.remaining -= cost;
@@ -459,7 +404,6 @@ export function getMessageContentForApi(
 export function foldContentsForApi(
   messages: RequestMessage[],
   keepImages: boolean,
-  countTokens?: (text: string) => number,
 ): (string | MultimodalContent[])[] {
   const seenFileTexts = new Set<string>();
   const budget = { remaining: MATERIAL_TOKEN_BUDGET };
@@ -470,7 +414,6 @@ export function foldContentsForApi(
       keepImages,
       seenFileTexts,
       budget,
-      countTokens,
     );
   }
   return contents;
