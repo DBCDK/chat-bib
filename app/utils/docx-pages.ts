@@ -117,6 +117,16 @@ function fieldText(xml: string, instruction: string): string {
   });
 }
 
+// The bullets Word offers and the sign that looks the same in any font. The
+// first is from the font Symbol and the others are from Wingdings.
+const BULLETS: Record<string, string> = {
+  "": "•",
+  "": "▪",
+  "": "➢",
+  "": "✓",
+  "": "❖",
+};
+
 // Changes one part of the file so docx-preview draws what Word shows.
 function fixPart(xml: string): string {
   // docx-preview drops a simple field with the text it shows. So take the
@@ -199,6 +209,17 @@ function fixPart(xml: string): string {
       // docx-preview only sees a heading row of a table when the value is
       // spelled out.
       .replace(/<w:tblHeader\/>/g, '<w:tblHeader w:val="1"/>')
+      // The usual bullet of a list is a letter of the font Symbol or
+      // Wingdings. A device without that font shows an empty box. So the
+      // bullet is swapped for the same sign that every font has.
+      .replace(
+        /<w:lvlText w:val="([-])"\/>([\s\S]*?<\/w:lvl>)/g,
+        (level, sign, rest) =>
+          BULLETS[sign]
+            ? `<w:lvlText w:val="${BULLETS[sign]}"/>` +
+              rest.replace(/<w:rFonts\b[^>]*\/>/, "")
+            : level,
+      )
   );
 }
 
@@ -676,8 +697,23 @@ function layoutTabs(root: HTMLElement, defaultStop: number) {
   }
 }
 
+// Fonts to use when the font of the file is not on the device. Without one
+// the browser draws the text in its own font and that one has serifs. The
+// first fonts named are as wide as the font they stand in for. So lines break
+// at the same words. A font that is not listed gets a plain font without
+// serifs.
+const SIMILAR_FONTS: [RegExp, string][] = [
+  [/calibri|aptos/i, "Calibri, Carlito, sans-serif"],
+  [/cambria/i, "Caladea, serif"],
+  [/arial|helvetica/i, "Helvetica, Arimo, 'Liberation Sans', sans-serif"],
+  [/times/i, "Times, Tinos, 'Liberation Serif', serif"],
+  [/courier|consolas|mono/i, "'Courier New', Cousine, monospace"],
+  [/georgia|garamond|palatino|antiqua|bookman|century/i, "serif"],
+];
+
 // Changes every style of the drawn document. That is the rules of its style
 // sheets and the style on each element.
+// A font gets a similar font to fall back on. See SIMILAR_FONTS.
 // Word counts line spacing in lines of the font. A line of Arial is 1.15 times
 // its size and a line of Calibri 1.22 times. CSS counts in font sizes. So the
 // spacing docx-preview wrote is too tight. Single spacing becomes the line of
@@ -709,6 +745,12 @@ function fixStyles(doc: Document, body: HTMLElement) {
       style.lineHeight = `calc(${spacing} * var(${LINE}, ${lineOf("")}))`;
     }
     if (style.fontFamily) {
+      if (!/(^|[\s,])(sans-serif|serif|monospace)$/.test(style.fontFamily)) {
+        const similar = SIMILAR_FONTS.find(([name]) =>
+          name.test(style.fontFamily),
+        );
+        style.fontFamily += `, ${similar?.[1] ?? "sans-serif"}`;
+      }
       style.setProperty(LINE, String(lineOf(style.fontFamily)));
     }
     const indent = style.textIndent;
@@ -718,8 +760,12 @@ function fixStyles(doc: Document, body: HTMLElement) {
   };
   for (const sheet of Array.from(doc.styleSheets)) {
     for (const rule of Array.from(sheet.cssRules) as CSSStyleRule[]) {
-      // not the rule in EXTRA_CSS that reads the value this writes
-      if (rule.style && !rule.style.minWidth.includes(HANG)) change(rule.style);
+      // Only rules for elements. An embedded font has a rule of its own that
+      // must stay as it is. And not the rule in EXTRA_CSS that reads the
+      // value this writes.
+      if (rule.selectorText && !rule.style.minWidth.includes(HANG)) {
+        change(rule.style);
+      }
       // In a table of Word the style of a paragraph wins over the style of
       // the table. So does the default paragraph style. docx-preview writes
       // selectors that let the table win. Longer ones turn it round.
