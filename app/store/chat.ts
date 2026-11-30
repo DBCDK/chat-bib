@@ -181,16 +181,11 @@ function countMessages(msgs: ChatMessage[]) {
   );
 }
 
-// What the pupil reads when the saved page pictures of a file cannot be read
-// back. It is also the message of the error that stops the request.
 const PAGES_UNREADABLE =
   "Siderne i en vedhæftet fil kunne ikke indlæses. Prøv igen. Hvis det ikke hjælper, så start en ny chat og vedhæft filen igen.";
 
-// The page pictures of a PDF or Word file are saved in IndexedDB next to the
-// file. They are not in the chat because the chat is saved again for every
-// word of an answer. Before a request they are read back and put on a copy of
-// the messages. getMessageContentForApi then leaves out what there is no room
-// for.
+// Keep page pictures in IndexedDB so saving each part of a reply doesn't also
+// save the pictures. Load them into a copy of the chat before sending it.
 async function withFilePictures(
   messages: ChatMessage[],
   signal: AbortSignal,
@@ -205,9 +200,8 @@ async function withFilePictures(
   const out = messages.slice();
   const done = new Set<string>();
   let readTime = 5000;
-  // Read the newest files first and stop when the request is full. Then not
-  // every file is read into memory. Room is counted the same way as when the
-  // request is built. So every picture that fits is read.
+  // Start with recent messages. Once the request is full, we can skip reading
+  // older files.
   const budget = { remaining: MATERIAL_TOKEN_BUDGET };
   const seenFileTexts = new Set<string>();
   for (
@@ -227,14 +221,12 @@ async function withFilePictures(
         continue;
       done.add(file.id);
       if (!file.imageCount) continue;
-      // A chat restored from a backup can already hold all its pictures. Then
-      // there is nothing to read.
+      // A restored chat may already have all the pages.
       if (file.images?.length && file.images.length >= (file.imageCount ?? 0))
         continue;
       let images: string[] | null = null;
       if (readTime > 0) {
-        // All reads together get five seconds. Counting runs between the
-        // reads and does not use up that time.
+        // Only time spent waiting for pictures counts toward the five seconds.
         const start = performance.now();
         let timeout: ReturnType<typeof setTimeout> | undefined;
         try {
@@ -249,8 +241,8 @@ async function withFilePictures(
           clearTimeout(timeout);
         }
       }
-      // A backup can already hold some of the pictures. Keep whichever set
-      // has more so no page that was there is lost.
+      // A backup and IndexedDB may hold different numbers of pages. Use the
+      // longer set.
       const inline = file.images ?? [];
       if (images && images.length > inline.length) {
         content[j] = { ...content[j], file: { ...file, images } };
@@ -260,28 +252,23 @@ async function withFilePictures(
         i === out.length - 1
       ) {
         stopIfAborted();
-        // Such a file is sent only as page pictures. This is the file the
-        // pupil just attached so it must be sent. With none at all it would
-        // be left out as if there was no room. So stop instead and keep the
-        // saved copy for the next try. A file from an older message that
-        // cannot be read is just left out. So an old file does not block a
-        // new question.
+        // If we can't read any pages from the latest attachment, stop so the
+        // user can try again. A missing file from an older message can be
+        // skipped.
         throw new Error(PAGES_UNREADABLE);
       }
     }
     out[i] = { ...message, content };
     stopIfAborted();
-    // This is the oldest message with pictures. Nothing older has to be read
-    // so its room does not need to be counted.
+    // No older message has pictures left to load.
     if (i === firstPictures) break;
     getMessageContentForApi(out[i], true, seenFileTexts, budget);
   }
   return out;
 }
 
-// Finds where the short term history starts. The limit counts messages that
-// can be sent. A failed row does not take a slot. Without this a retry after
-// a failure loses the question and its files when the limit is small.
+// Skip failed replies when counting messages. Otherwise a retry can push the
+// question and its files out of the chat history sent to the model.
 function shortTermMemoryStart(
   messages: ChatMessage[],
   historyMessageCount: number,
@@ -1010,9 +997,6 @@ export const useChatStore = createPersistStore(
           console.error("[Chat] failed ", error);
         };
 
-        // make request. The messages that get sent are held in a variable so a
-        // vision model can first get the pictures from any attached PDF or Word
-        // file folded into them.
         let messagesToSend = sendMessages;
         const send = () =>
           api.llm.chat({
@@ -1054,8 +1038,7 @@ export const useChatStore = createPersistStore(
             },
           });
 
-        // Read the pictures only for a model that can use them. The stop button
-        // works while they load, and they are loaded once, not on every retry.
+        // Let Stop cancel while pictures load. A retry can reuse the pictures.
         if (
           !modelConfig.model.startsWith("dbc") &&
           isVisionModel(modelConfig.model)
@@ -1075,8 +1058,7 @@ export const useChatStore = createPersistStore(
               send();
             })
             .catch((error: Error) => {
-              // Nothing was asked yet. So asking again would not help. The
-              // pupil reads what to do in place of an answer.
+              // Show the file error where the answer would appear.
               if (error.message === PAGES_UNREADABLE) {
                 botMessage.content = PAGES_UNREADABLE;
               }
@@ -1216,7 +1198,7 @@ export const useChatStore = createPersistStore(
           api = new ClientApi(ModelProvider.GPT);
         }
 
-        // A title or summary never loads page pictures. See withoutPageFiles.
+        // Titles and summaries don't need page pictures.
         const messages = withoutPageFiles(session.messages);
 
         // should summarize topic after chating more than 10 or 50 words

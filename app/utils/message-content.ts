@@ -60,10 +60,8 @@ export function getMessageFiles(message: RequestMessage): FileAttachment[] {
   return files;
 }
 
-// Takes the files that are sent as page pictures out of the messages. A title
-// or summary request never loads those pictures. Without this the request
-// builder would report such a file as left out for lack of room. Other files
-// and the pupil's own pictures stay.
+// Titles and summaries skip page pictures. Leave those files out so the model
+// doesn't get a warning about running out of room.
 export function withoutPageFiles<T extends RequestMessage>(messages: T[]): T[] {
   return messages.map((message) => {
     if (typeof message.content === "string") return message;
@@ -76,14 +74,13 @@ export function withoutPageFiles<T extends RequestMessage>(messages: T[]): T[] {
   });
 }
 
-// How many tokens the files and pictures of one request may use together. The
-// pupil's own words and the chat history are not counted here.
+// Only files and pictures use this budget. The pupil's own words are counted
+// separately.
 export const MATERIAL_TOKEN_BUDGET = 22000;
-// What a picture is counted as when its real cost is not known.
+// Use this estimate when a picture has no saved token count.
 const IMAGE_TOKENS = 300;
 
-// Rough token count used to fit attachments into one request. Real text
-// usually counts lower than this so the estimate stays on the safe side.
+// ASCII letters usually share tokens. Count other characters more generously.
 export function textTokens(text: string): number {
   let tokens = 0;
   for (let i = 0; i < text.length; i += 1) {
@@ -100,8 +97,6 @@ export function imageCost(tokens?: number): number {
     : IMAGE_TOKENS;
 }
 
-// What the model reads about a file before its text or its page pictures.
-// "sent" is how many pages are sent.
 function filePart(
   file: FileAttachment,
   name: string,
@@ -109,7 +104,6 @@ function filePart(
   sent: number,
 ): string {
   if (file.pageCount) {
-    // The model gets a caption with each page picture.
     const availability =
       sent < file.pageCount
         ? `Kun de første ${sent} af ${file.pageCount} sider er med. Resten er ikke tilgængelig.\n`
@@ -126,9 +120,7 @@ function filePart(
   return `Uploadet materiale "${name}":\n${note}${text}`;
 }
 
-// Finds how much of a file fits in the room that is left. That is the first
-// pages of a file sent as page pictures and the start of the text of any
-// other file.
+// Keep pages in order and cut text only at the end.
 function fitFile(
   file: FileAttachment,
   name: string,
@@ -151,7 +143,7 @@ function fitFile(
   const original = file.text ?? "";
 
   function candidate(end: number) {
-    // Do not cut between the two halves of a character like an emoji.
+    // Keep both halves of an emoji together.
     if (end < original.length) {
       const last = original.charCodeAt(end - 1);
       if (last >= 0xd800 && last <= 0xdbff) end -= 1;
@@ -173,8 +165,7 @@ function fitFile(
   let low = 0;
   let high = original.length - 1;
   let fit: ReturnType<typeof candidate> | undefined;
-  // Search for the longest start of the text that fits. The cost of each try
-  // is worked out in full because the heading and the notes change with it.
+  // Include the note about missing text when checking how much fits.
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
     const next = candidate(mid);
@@ -188,10 +179,8 @@ function fitFile(
   return fit;
 }
 
-// Tells the attach button how much room is left and how much of each file
-// would be sent. It runs the real request builder on a copy. So headings and
-// notes and cuts are counted exactly as in a real request. The copy has no
-// picture data and is never sent.
+// Use the same rules as a real request so the upload warning matches what the
+// model gets. Empty picture URLs are enough to check the size.
 export type AttachmentCoverage = {
   remaining: number;
   files: { images: number; included: boolean }[];
@@ -213,7 +202,7 @@ export function getAttachmentCoverage(
       type: "file",
       file: {
         ...file,
-        // Old chats have no picture count. Count the pictures saved in them.
+        // Older chats can have pictures without a saved count.
         images: Array(file.imageCount ?? file.images?.length ?? 0).fill(""),
       },
     });
@@ -245,14 +234,8 @@ export function isAttachmentBudgetFull(
   return getAttachmentCoverage(files, pictureCount).remaining <= 0;
 }
 
-// Builds what is sent to the model for one message. The text of attached
-// files is added to the message text because the model cannot open a file.
-// Pictures are kept when keepImages is true. Without pictures the result is a
-// plain string.
-//
-// Share one "seenFileTexts" set across a request so each file is sent only
-// once. Share one "budget" and start with the newest message. The newest file
-// then gets room first and older text and pictures are cut or left out.
+// Pass the same set and budget to each message so a file is counted once per
+// request.
 export function getMessageContentForApi(
   message: RequestMessage,
   keepImages = true,
@@ -268,12 +251,10 @@ export function getMessageContentForApi(
   let materialCost = 0;
   let pictureCost = 0;
   let firstCaption = "";
-  // the pictures from the files. Each one follows a line that says which it is
   const filePictures: MultimodalContent[] = [];
-  // how many files this message tried to send. Shows how many did not fit
   let tried = 0;
-  // The pupil's own pictures are sent again with every request. They get room
-  // before the files do. The ones that do not fit are left out.
+  // Give pictures the pupil attached directly room before the files in this
+  // message.
   const ownParts = keepImages
     ? message.content.filter((part) => part.type === "image_url")
     : [];
@@ -290,31 +271,27 @@ export function getMessageContentForApi(
     const covered = { images: 0, included: false };
     coverage?.push(covered);
     if (!f.text && !f.pageCount) continue;
-    // A file sent as page pictures is no use to a request without pictures.
-    // Leave it out without a note about missing room.
+    // Requests that skip pictures also skip these files. They don't need a warning
+    // about space.
     if (f.pageCount && !keepImages) continue;
     let name = f.name;
     if (seenFileTexts) {
-      // Send each file only once per request. A pinned message is in the
-      // request twice. Files are told apart by id because two scans can have
-      // the same name and the same text.
+      // A pinned message can appear twice. Use the file ID so two scans with the
+      // same name are still counted separately.
       const seenKey = `${f.name}\n${f.id ?? f.text}`;
       if (seenFileTexts.has(seenKey)) continue;
       seenFileTexts.add(seenKey);
-      // Two files can have the same name. Number the second one so the model
-      // can tell which file a picture came from.
+      // Number files with the same name so the model can tell their pages apart.
       const sameName = Array.from(seenFileTexts).filter((k) =>
         k.startsWith(`${f.name}\n`),
       ).length;
       if (sameName > 1) name = `${f.name} (${sameName})`;
     }
     tried += 1;
-    // Only a file sent as page pictures has pictures. Picture 1 is page 1.
     const pictures = (f.pageCount && f.images) || [];
     let fileText = f.pageCount ? "" : f.text ?? "";
     let sendPictures = pictures.length;
-    // Each picture gets a caption. Only the first one names the file because a
-    // long file name on every page would cost room for several pages.
+    // Name the file only on its first page. Repeating a long name uses up space.
     const captions = pictures.map(
       (_, i) => `Side ${i + 1}${i === 0 ? ` fra "${name}"` : ""}:`,
     );
@@ -325,8 +302,7 @@ export function getMessageContentForApi(
     }
     const previous = materialParts.join("\n\n");
     const countPart = (part: string, images: number) => {
-      // The server trims the end of the text the way Python does. That removes
-      // these characters but keeps U+FEFF. Count the text the same way.
+      // Match Python when trimming spaces. It keeps U+FEFF.
       const combined = previous ? `${previous}\n\n${part}` : part;
       let end = combined.length;
       while (
@@ -335,8 +311,8 @@ export function getMessageContentForApi(
       )
         end -= 1;
       const joined = combined.slice(0, end);
-      // When none of the pupil's own pictures is sent the first caption comes
-      // right after the text. The two are then counted as one text.
+      // Without a picture between them, the server joins the text and the first
+      // caption.
       const caption = firstCaption || (images > 0 ? captions[0] : "");
       const mergeCaption = ownSent === 0 && caption;
       return (
@@ -353,11 +329,9 @@ export function getMessageContentForApi(
       fileText = fit.text;
       sendPictures = fit.images;
     }
-    // The pages of the file could not be loaded. A heading alone would say
-    // nothing. Skip it so it counts as left out.
+    // Count a file with no text or pictures as missing.
     if (!fileText && sendPictures === 0) continue;
     const part = filePart(f, name, fileText, sendPictures);
-    // the heading and the note cost tokens too and add up with many files
     const cost = countPart(part, sendPictures);
     if (budget) budget.remaining -= cost;
     materialCost += cost;
@@ -380,8 +354,7 @@ export function getMessageContentForApi(
   if (ownSent < own) {
     text += `\n\n(${own - ownSent} af billederne i denne besked er ikke sendt med igen.)`;
   }
-  // Tell the model when a file was left out so it does not answer as if it
-  // had read it.
+  // Tell the model if it didn't get all the files in this message.
   const leftOutFiles = tried - materialParts.length;
   if (leftOutFiles > 0) {
     text += `\n\n(${leftOutFiles} af filerne i denne besked er ikke sendt med, fordi der ikke er plads.)`;
@@ -398,9 +371,8 @@ export function getMessageContentForApi(
   return [{ type: "text", text }, ...parts];
 }
 
-// Builds the content for every message. It starts with the newest message so
-// the newest file gets room first. Returns one entry per message in the same
-// order. Both clients use this so the rules are in one place.
+// Start with the newest message so its files get room first. Keep the original
+// order when building the result.
 export function foldContentsForApi(
   messages: RequestMessage[],
   keepImages: boolean,

@@ -1,5 +1,6 @@
 import { delMany, get, promisifyRequest, type UseStore } from "idb-keyval";
 import { createBrowserStore } from "./indexeddb-store";
+import type { PageText } from "./docx-pages";
 
 // Store attachment files separately. Chats refer to the files by ID.
 const DELETED = ":deleted";
@@ -16,17 +17,14 @@ export function stopFileSaves(): void {
   wiping = true;
 }
 
-// The pictures from a file are stored next to it under the same id plus
-// ":images". They are kept out of the chat because the chat is saved again for
-// every word of an answer. They are read back before each request.
+// Store page pictures separately so each update to a reply doesn't save them again.
 const imagesKey = (id: string) => id + ":images";
+// The Word viewer uses the saved words to make each page searchable.
+const textsKey = (id: string) => id + ":texts";
 
-// Saves a file or the pictures from a file. The deletion marker is read in the
-// same transaction as the write. So nothing saved here can come back after
-// another tab has deleted everything.
 async function saveGuarded(
   key: IDBValidKey,
-  value: Blob | string[],
+  value: Blob | string[] | PageText[],
 ): Promise<void> {
   try {
     if (wiping) throw new Error("Data was deleted");
@@ -65,6 +63,20 @@ export function saveFileImages(id: string, images: string[]): Promise<void> {
   return saveGuarded(imagesKey(id), images);
 }
 
+// The words are only used for search. So a failed save is ignored and the file
+// stays attached. A save that is refused because the data was deleted still
+// stops the upload.
+export async function saveFileTexts(
+  id: string,
+  texts: PageText[],
+): Promise<void> {
+  try {
+    await saveGuarded(textsKey(id), texts);
+  } catch (error) {
+    if (wiping) throw error;
+  }
+}
+
 export async function loadFileBlob(id: string): Promise<Blob | null> {
   try {
     const value = await get(id, files());
@@ -83,11 +95,20 @@ export async function loadFileImages(id: string): Promise<string[] | null> {
   }
 }
 
+export async function loadFileTexts(id: string): Promise<PageText[] | null> {
+  try {
+    const value = await get(textsKey(id), files());
+    return Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function deleteFileBlob(id: string): Promise<void> {
   if (wiping) return;
   try {
-    // Remove the file and the pictures taken from it in one transaction.
-    await delMany([id, imagesKey(id)], files());
+    // Delete the original file, its page pictures and its search text together.
+    await delMany([id, imagesKey(id), textsKey(id)], files());
   } catch {
     // Allow removal from the chat even if deleting the saved file fails.
   }

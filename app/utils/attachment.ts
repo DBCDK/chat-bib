@@ -1,39 +1,40 @@
 import { FileAttachment } from "../client/api";
 import { nanoid } from "nanoid";
-import { saveFileBlob, saveFileImages, deleteFileBlob } from "./file-store";
+import {
+  saveFileBlob,
+  saveFileImages,
+  saveFileTexts,
+  deleteFileBlob,
+} from "./file-store";
+import type { PageText } from "./docx-pages";
 import { imageTokensFromUrl } from "./gemma-image-tokens";
 
-// A PDF or Word file is sent as one picture per page. A text file is sent as
-// text. Single pictures go through processFiles in chat.tsx.
+// The model reads Word and PDF pages as pictures and text files as text.
 
 const MAX_PAGES = 80;
 const MAX_TEXT_LENGTH = 80000;
 // The file itself is kept in IndexedDB, not localStorage, so big files still
 // work after a reload without filling up the small chat history.
 const MAX_FILE_SIZE = 150 * 1024 * 1024;
-// how wide (in px) the first-page preview picture is
 const PREVIEW_WIDTH = 200;
 
-// How wide a page is drawn when the picture goes to the model. This is set by
-// what it takes to read small print and a table.
+// Use a larger picture for the model so it can read small print and tables.
 const PAGE_IMAGE_WIDTH = 1000;
 
-// How big the picture of one page may be. It is the same limit as for a
-// picture the pupil attaches so a scanned worksheet stays readable. Pictures
-// are sent again with later messages and this keeps each request small.
+// Page pictures are sent again with later messages, so keep each JPEG small.
 const MAX_FILE_IMAGE_SIZE = 256 * 1024;
 
 type PagePictures = {
-  // one picture for each page from the first page on
+  // Starts with page one. There can be fewer pictures than pages.
   images: string[];
+  // The Word viewer uses these words for search. The browser handles PDF search.
+  texts?: PageText[];
   preview: string;
-  // how many pages the file has
+  // Total pages in the document, including any we couldn't draw.
   pageCount: number;
   warning?: string;
 };
 
-// The MIME type of a .docx file. Word and Google Docs both make this kind of
-// file.
 export const DOCX_MIME =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
@@ -76,23 +77,17 @@ function limitFileText(text: string): string {
   );
 }
 
-// Turns a drawn page into a jpeg picture. Returns "" when the page could not
-// be drawn.
 function canvasToJpeg(canvas: HTMLCanvasElement): string {
-  // A scanned page is a photo and makes a big picture. Lower the quality
-  // until it is small enough. The token cost is the same at any quality. A
-  // page with a lot of detail can still be over the limit at 0.3.
+  // A detailed scan can still be too large at the lowest quality.
   let image = "";
   for (const quality of [0.7, 0.6, 0.5, 0.4, 0.3]) {
     image = canvas.toDataURL("image/jpeg", quality);
     if (image.length <= MAX_FILE_IMAGE_SIZE) break;
   }
-  // The browser returns "data:," for a page that is too big to draw.
+  // A canvas that is too large can return "data:," instead of a picture.
   return image.startsWith("data:image/") ? image : "";
 }
 
-// Draws a pdf page and returns it as a jpeg picture. The small default size is
-// for the preview. A bigger one is asked for when the page goes to the model.
 async function renderPdfPage(
   page: any,
   width = PREVIEW_WIDTH,
@@ -108,40 +103,29 @@ async function renderPdfPage(
     await page.render({ canvasContext: context, viewport }).promise;
     return canvasToJpeg(canvas);
   } finally {
-    // Free the canvas memory also when drawing fails. iPads run out fast.
+    // Free the canvas even if drawing fails. Large pages can use up an iPad's
+    // memory.
     canvas.width = 0;
   }
 }
 
 async function extractPdf(file: File): Promise<PagePictures> {
-  // This is the legacy build of pdf.js. The normal build needs Safari 26.2 or
-  // newer and many school iPads cannot get that. The legacy build brings the
-  // newer JavaScript it needs along.
+  // Use the legacy build of PDF.js for school iPads that run older Safari versions.
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-  // pdf.js needs a worker file. It is loaded from /public unchanged because
-  // bundling it breaks the build. It is a copy of
-  // node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs.
+  // Serve the matching worker from public. Bundling it breaks the build.
   pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
 
   const data = await file.arrayBuffer();
   const images: string[] = [];
   let preview = "";
   let totalPages = 0;
-  // Each PDF gets its own pdf.js worker that holds the whole file. The worker
-  // only stops when the loading task is destroyed. So that is done no matter
-  // how the reading ends.
+  // Each worker holds the whole PDF until we destroy its loading task.
   const loading = pdfjs.getDocument({
     data,
-    // pdf.js needs these helper files to read black and white scans (CCITT
-    // and JBIG2 pictures) and JPEG 2000 pictures. Without them such a page is
-    // drawn as a blank white page. They are copied as they are from
-    // node_modules/pdfjs-dist/wasm and must be the same version as
-    // pdf.worker.min.mjs.
+    // Some scanned pages need the image decoders that come with this worker.
     wasmUrl: "/pdfjs-wasm/",
-    // Some fonts need these character maps to draw their text. Chinese and
-    // Japanese and Korean ones often do. Without them the text is missing from
-    // the page picture. They are copied from node_modules/pdfjs-dist/cmaps and
-    // must be the same version as pdf.worker.min.mjs.
+    // Some fonts need the matching character maps, especially in Chinese, Japanese
+    // and Korean PDFs.
     cMapUrl: "/pdfjs-cmaps/",
     cMapPacked: true,
   });
@@ -154,14 +138,14 @@ async function extractPdf(file: File): Promise<PagePictures> {
       try {
         pdfPage = await pdf.getPage(page);
         const image = await renderPdfPage(pdfPage, PAGE_IMAGE_WIDTH);
-        // Stop at the first unreadable page so no page is skipped in between.
+        // Stop at the first missing picture so page numbers still match the PDF.
         if (!image) break;
         images.push(image);
         if (page === 1) {
           try {
             preview = await renderPdfPage(pdfPage);
           } catch {
-            // The file can still be read without a preview picture.
+            // The model can still read the page if the small preview fails.
           }
         }
       } catch {
@@ -176,19 +160,19 @@ async function extractPdf(file: File): Promise<PagePictures> {
   return { images, preview, pageCount: totalPages };
 }
 
-// Reads a Word document. A browser cannot show one. So its pages are drawn
-// here the way Word would lay them out. See docx-pages.ts.
 async function extractDocx(file: File): Promise<PagePictures> {
   const { docxToPageImages } = await import("./docx-pages");
-  const { images, preview, pageCount, incomplete } = await docxToPageImages(
-    file,
-    MAX_PAGES,
-    PAGE_IMAGE_WIDTH,
-    PREVIEW_WIDTH,
-    canvasToJpeg,
-  );
+  const { images, texts, preview, pageCount, incomplete } =
+    await docxToPageImages(
+      file,
+      MAX_PAGES,
+      PAGE_IMAGE_WIDTH,
+      PREVIEW_WIDTH,
+      canvasToJpeg,
+    );
   return {
     images,
+    texts,
     preview,
     pageCount,
     warning: incomplete
@@ -197,9 +181,7 @@ async function extractDocx(file: File): Promise<PagePictures> {
   };
 }
 
-// Makes an attachment from a non-image file: the file is saved in IndexedDB
-// under an id (so the viewer can open it later), plus what we send to the
-// model and a small preview picture.
+// Keep the original file in IndexedDB so the pupil can reopen it from the chat.
 export async function fileToAttachment(file: File): Promise<FileAttachment> {
   if (file.size > MAX_FILE_SIZE) {
     throw new Error("Filen er for stor (maks 150 MB).");
@@ -209,8 +191,6 @@ export async function fileToAttachment(file: File): Promise<FileAttachment> {
   const isPdf = ext === "pdf" || mime === "application/pdf";
   const isWord = ext === "docx" || mime === DOCX_MIME;
   const isText = TEXT_EXTENSIONS.includes(ext) || mime.startsWith("text/");
-  // A .doc file is the old Word format from before 2007 and a browser cannot
-  // read it. Tell the pupil what to do and not just that it is not supported.
   if (ext === "doc") {
     throw new Error(
       "Gamle .doc filer kan ikke læses. Gem filen som .docx og prøv igen.",
@@ -229,17 +209,16 @@ export async function fileToAttachment(file: File): Promise<FileAttachment> {
       const result = await (isPdf ? extractPdf(file) : extractDocx(file)).catch(
         () => null,
       );
-      // A file with no page that could be drawn gives the model nothing. So
-      // it is not attached.
       if (!result?.images.length) {
         throw new Error(
           `${isPdf ? "Pdf" : "Word"}-filen kunne ikke læses. Er den beskyttet med en adgangskode?`,
         );
       }
-      const { images, preview, warning, pageCount } = result;
-      // The pictures are kept next to the file instead of in the chat. See
-      // withFilePictures in the chat store.
+      const { images, texts, preview, warning, pageCount } = result;
+      // Load the page pictures when sending a request so they stay out of chat
+      // history.
       await saveFileImages(id, images);
+      if (texts) await saveFileTexts(id, texts);
       return {
         name: file.name,
         mime: isPdf ? "application/pdf" : DOCX_MIME,

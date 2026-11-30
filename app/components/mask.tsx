@@ -698,9 +698,7 @@ export function ContextPrompts(props: {
   const updateContextPrompt = (i: number, prompt: ChatMessage) => {
     props.updateContext((context) => {
       const previous = context[i].content;
-      // The row only edits text. Keep the pictures and files that were on the
-      // message and in their order so editing a question does not drop its PDF.
-      // A role change keeps the content as it is.
+      // When the text changes, keep the attachments in their original order.
       if (typeof prompt.content === "string" && Array.isArray(previous)) {
         const rest = previous.filter((part) => part.type !== "text");
         if (rest.length > 0) {

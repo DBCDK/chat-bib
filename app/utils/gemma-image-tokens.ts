@@ -1,5 +1,5 @@
-// What a picture costs in Gemma 4 with the default vLLM setup. 16 px patches
-// are pooled 3 by 3 into at most 280 tokens. Two more mark its start and end.
+// Gemma counts nine patches of 16 by 16 pixels as one picture token.
+// It uses up to 280 picture tokens and two more to mark the ends.
 export function gemmaImageTokens(width: number, height: number): number {
   const scale = Math.sqrt((280 * 9) / ((height / 16) * (width / 16)));
   const h = Math.max(48, Math.floor((height * scale) / 48) * 48);
@@ -7,12 +7,11 @@ export function gemmaImageTokens(width: number, height: number): number {
   return Math.min(((h / 16) * (w / 16)) / 9, 280) + 2;
 }
 
-// Uploads are saved as JPEG. The size is read from the start of the file so
-// the picture is not drawn again. Other old pictures are counted as 300.
+// Read the width and height from the JPEG header to avoid drawing the picture
+// again.
 export function imageTokensFromUrl(url: string): number {
   try {
     if (!url.startsWith("data:image/jpeg;base64,")) return 300;
-    // The size is stored near the start so the first part is enough.
     const start = url.indexOf(",") + 1;
     const data = atob(url.slice(start, start + 4096));
     const byte = (at: number) => data.charCodeAt(at);
@@ -40,7 +39,7 @@ export function imageTokensFromUrl(url: string): number {
       offset += length;
     }
   } catch {
-    // Old chats may contain URLs or images that cannot be read here.
+    // Fall back to the usual estimate if the saved JPEG can't be read.
   }
   return 300;
 }

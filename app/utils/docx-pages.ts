@@ -1,83 +1,46 @@
-// Draws a Word file as paper pages. Each page can then go to the model as a
-// picture the way a PDF page does.
-//
-// docx-preview draws the document as web content inside a hidden iframe. It
-// does not make pages. It also gets a number of things wrong that show on a
-// page. This file puts those right and cuts the content into pages.
-// 1. prepare changes the file before it is read. That covers field values
-//    and sections and picture sizes. It also leaves marks for what
-//    docx-preview would lose.
-// 2. fixParsed changes what docx-preview read. That covers style inheritance
-//    and tab stops and list indents and table widths. It also leaves marks
-//    for the tops of pages.
-// 3. fixStyles and fixSpacing and fixNotes and fixPictures and layoutTabs
-//    change what it drew. That covers line heights and the space between
-//    paragraphs and footnotes and floating pictures and tabs.
-// 4. paginate cuts the content where Word started its pages the last time
-//    the file was saved. The browser breaks the rest into pages.
-// 5. docxToPageImages draws every page into a canvas.
-//
-// A browser and Word never measure text quite the same. So a page can differ
-// a little from Word. Charts and drawn shapes are not drawn at all.
+// Render Word pages as pictures for the model. Use the page breaks Word saved
+// where possible. A browser can wrap the same text differently from Word.
+// Charts and drawn shapes are left out.
 
 const XHTML = "http://www.w3.org/1999/xhtml";
 const PX_PER_PT = 96 / 72;
 
-// These stand in for the page number and the page total in a header or footer
-// until the pages are counted. No document uses these characters.
+// Keep a place for page numbers in headers and footers until the pages are counted.
 const PAGE = "\uE000";
 const TOTAL = "\uE001";
-// Marks that are put into the document before it is drawn and are found
-// again in what was drawn. There is one for the end of a section and one for
-// a tab and one for the tab stops of a paragraph. There is one for where a
-// floating picture is placed and one for the first words of a page and one
-// for the number of a footnote.
-// docx-preview draws a bookmark as an empty element with the name of the
-// bookmark as its id. So each mark is made as a bookmark.
+// The Word reader keeps bookmark names as HTML ids. Use them to mark where
+// tabs, pictures, footnotes and page breaks belong in the rendered document.
 const SECTION_END = "docx-section-end-";
 const TAB = "docx-tab";
 const TAB_STOPS = "docx-tab-stops-";
 const FLOATS = "docx-floats-";
 const PAGE_TOP = "docx-page-top-";
 const NOTE = "docx-note";
-// Two style values that fixStyles writes down next to what they are worked
-// out from. One is how far the first line of a paragraph hangs out to the
-// left. The other is how tall one line of the font is as a multiple of its
-// size.
+// List numbers use the hanging indent. Paragraph spacing uses the height of
+// a line at the current font size.
 const HANG = "--docx-hang";
 const LINE = "--docx-line";
-// A class on a picture that says which part of it is shown and how far it is
-// turned. Word saves both with the picture.
+// Store the crop and rotation on the picture so the canvas can use them later.
 const SHOWN = "docx-shown-";
-// How many pages are drawn from one picture of a section.
+// Draw up to this many pages from one section image.
 const BATCH = 6;
-// A picture of one dot that shows nothing. See pageText.
+// Use a clear pixel in place of pictures when drawing the text.
 const NO_PICTURE =
   "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
 
-// What the iframe holds before a document is drawn into it. The iframe is
-// sandboxed without scripts. So nothing in a Word file can run code. This
-// policy also stops the file from loading anything from another site.
+// The iframe blocks scripts. This policy also keeps the document from
+// loading pictures or fonts from the web.
 const FRAME_HTML =
   '<!doctype html><html><head><meta charset="utf-8">' +
   '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; ' +
   "img-src data:; font-src data:; style-src 'unsafe-inline'\">" +
   "</head><body></body></html>";
 
-// Added after the styles of the document. Word uses 10pt when a file names no
-// size and does not split words on its own. It measures letters at their
-// exact width. It does not move pairs of letters together or join them. A
-// browser has to be told to do the same or lines break at other words.
-// A paragraph with no text is one line tall. The mark with no width at its
-// end sees to that.
-// A footer stands on its bottom edge and grows upwards.
-// The heading rows of a table are repeated on every page.
-// The number or bullet of a list item gets a box as wide as the first line
-// hangs out. So the text after it starts where the other lines start.
-// The rest of a paragraph that started on the page before is drawn as a
-// paragraph of its own and must not get a list number again.
-// Footnotes are a plain list under a short line as in Word. fixNotes writes
-// their numbers.
+// Set a default size and keep the browser from changing letter spacing
+// or splitting words differently from Word. Give empty paragraphs one line
+// and keep footers at the bottom of the page.
+// A list number fits inside the hanging indent. A paragraph that continues
+// on the next page keeps its indent but does not get another number.
 const EXTRA_CSS =
   "html,body{margin:0}.docx{font-size:10pt;hyphens:manual;" +
   "text-rendering:geometricPrecision;font-kerning:none;" +
@@ -95,17 +58,15 @@ const EXTRA_CSS =
   "border-top:1px solid;margin:4pt 0}";
 
 type Section = {
-  // the header and footer parts by kind like "hdefault" or "ffirst"
+  // Header and footer ids by kind, such as "hdefault" and "ffirst".
   parts: Record<string, string>;
   titlePage: boolean;
   format: string;
   start?: number;
 };
 
-// The parts of the file are changed as text. Reading them into a tree here
-// as well would hold a big document in memory twice.
+// Work on the XML as text so large files do not need a second document tree.
 
-// Puts a mark in place of what a page number field shows.
 function fieldText(xml: string, instruction: string): string {
   const name = /^\s*(PAGE|NUMPAGES)\b/i.exec(instruction)?.[1].toUpperCase();
   if (!name) return xml;
@@ -117,8 +78,7 @@ function fieldText(xml: string, instruction: string): string {
   });
 }
 
-// The bullets Word offers and the sign that looks the same in any font. The
-// first is from the font Symbol and the others are from Wingdings.
+// Use ordinary bullet characters on devices without Symbol or Wingdings.
 const BULLETS: Record<string, string> = {
   "": "•",
   "": "▪",
@@ -127,18 +87,16 @@ const BULLETS: Record<string, string> = {
   "": "❖",
 };
 
-// Changes one part of the file so docx-preview draws what Word shows.
 function fixPart(xml: string): string {
-  // docx-preview drops a simple field with the text it shows. So take the
-  // text out of the field. A page number field gets a mark in place of the
-  // number Word saved. That number is the same on every page.
+  // The Word reader skips simple fields. Keep their visible text and fill in
+  // page numbers after the document has been split into pages.
   xml = xml.replace(
     /<w:fldSimple\b([^>]*?)(?:\/>|>([\s\S]*?)<\/w:fldSimple>)/g,
     (_, attributes, shown = "") =>
       fieldText(shown, /w:instr="([^"]*)"/.exec(attributes)?.[1] ?? ""),
   );
-  // The other kind of field is a row of runs. What it shows is between the
-  // runs marked "separate" and "end".
+  // In a field made of several runs, the visible text sits between the
+  // "separate" and "end" marks.
   let out = "";
   let from = 0;
   const instruction = /<w:instrText\b[^>]*>([^<]*)<\/w:instrText>/g;
@@ -150,9 +108,8 @@ function fixPart(xml: string): string {
       xml.slice(from, separate) + fieldText(xml.slice(separate, end), field[1]);
     from = instruction.lastIndex = end;
   }
-  // Word shows a picture at the size of its frame. docx-preview uses the size
-  // saved with the picture itself and that can be another. So the frame size
-  // is written there too. A turned picture and a group are left alone.
+  // Word uses the frame size even when the picture has a different size.
+  // Leave the size alone for shapes, groups and pictures with their own rotation.
   xml = (out + xml.slice(from)).replace(
     /<wp:(anchor|inline)\b[\s\S]*?<\/wp:\1>/g,
     (drawing) => {
@@ -165,9 +122,7 @@ function fixPart(xml: string): string {
           );
     },
   );
-  // A picture that floats has a place measured from the page or the margin
-  // or its paragraph. docx-preview drops most of that. So a mark before the
-  // run of such a picture says it. See fixPictures and findPictures.
+  // Save the position of each floating picture before the Word reader drops it.
   out = "";
   from = 0;
   const float = /<wp:anchor\b[\s\S]*?<\/wp:anchor>/g;
@@ -183,8 +138,8 @@ function fixPart(xml: string): string {
         new RegExp(
           `<wp:position${axis} relativeFrom="(\\w+)">\\s*<wp:(align|posOffset)>([^<]*)<`,
         ).exec(own) ?? [];
-      // The value is written into the name of a mark. So only what a number
-      // or a word is made of is kept.
+      // These values go into an XML attribute, so keep only letters, digits and
+      // the few signs used in positions.
       return [start ?? "column", kind ?? "posOffset", value ?? "0"]
         .join("_")
         .replace(/[^\w.-]/g, "");
@@ -197,21 +152,16 @@ function fixPart(xml: string): string {
   }
   return (
     (out + xml.slice(from))
-      // Word shows the lines of a table of contents as plain text. That is
-      // also so when they carry the blue underlined link style.
+      // Drop the link style from entries in the table of contents.
       .replace(
         /<w:hyperlink\b[^>]*w:anchor="_Toc[^>]*[^>/]>[\s\S]*?<\/w:hyperlink>/g,
         (link) => link.replace(/<w:rStyle\b[^>]*\/>/g, ""),
       )
-      // docx-preview takes the East Asian font of a run as its font when no
-      // other is named. That turns Latin headings into that font.
+      // The Word reader can pick the East Asian font for Latin text.
       .replace(/(<w:rFonts\b[^>]*?)\s+w:eastAsia="[^"]*"/g, "$1")
-      // docx-preview only sees a heading row of a table when the value is
-      // spelled out.
+      // The Word reader needs an explicit value to recognise header rows.
       .replace(/<w:tblHeader\/>/g, '<w:tblHeader w:val="1"/>')
-      // The usual bullet of a list is a letter of the font Symbol or
-      // Wingdings. A device without that font shows an empty box. So the
-      // bullet is swapped for the same sign that every font has.
+      // Replace bullets that need Symbol or Wingdings before dropping the font.
       .replace(
         /<w:lvlText w:val="([-])"\/>([\s\S]*?<\/w:lvl>)/g,
         (level, sign, rest) =>
@@ -223,19 +173,17 @@ function fixPart(xml: string): string {
   );
 }
 
-// Reads the sections of the document and makes them drawable. A section with
-// no header or footer of its own uses the one before it. A new section
-// starts a new page unless it says otherwise. docx-preview does neither.
+// A section inherits missing headers and footers from the previous section.
+// Most section breaks also start a new page.
 function fixSections(source: string) {
   const xml = source
-    // the old settings of a changed section. They hold a section themselves
+    // Ignore old section settings saved by Track Changes.
     .replace(/<w:sectPrChange\b[\s\S]*?<\/w:sectPrChange>/g, "")
     .replace(/<w:sectPr\b([^>]*)\/>/g, "<w:sectPr$1></w:sectPr>");
   const sections: Section[] = [];
   const all = Array.from(
     xml.matchAll(/<w:sectPr\b[^>]*>[\s\S]*?<\/w:sectPr>/g),
   );
-  // the link to each header and footer part as the file writes it
   let links: Record<string, string> = {};
   let out = "";
   let from = 0;
@@ -259,14 +207,12 @@ function fixSections(source: string) {
       ),
       titlePage: title !== undefined && !/w:val="(0|false|off)"/.test(title),
       format: /w:fmt="(\w+)"/.exec(number)?.[1] ?? "decimal",
-      // a page number that is far too high makes no sense so it is bounded
       start: start ? Math.min(Number(start), 100000) : undefined,
     });
     const open = own.indexOf(">") + 1;
     const at = match.index ?? 0;
-    // Word applies A4 when a section names no page size. A file made by
-    // another program can leave the size out. Without it the whole document
-    // comes out as one very tall page so a default is put in.
+    // Use A4 when the file leaves out the page size. Otherwise the Word reader
+    // can put the whole section on one tall page.
     const size = /<w:pgSz\b/.test(own)
       ? ""
       : '<w:pgSz w:w="11906" w:h="16838"/>';
@@ -277,9 +223,8 @@ function fixSections(source: string) {
       size +
       own.slice(open).replace(link, "");
     from = at + own.length;
-    // The last paragraph of a section holds its settings. Mark it so the
-    // drawn pages can be matched to their section. Break the page after it
-    // when the next section starts on a new page.
+    // Word puts section settings in the last paragraph of the section. Mark it
+    // so we can match the pages to the right headers and footers.
     const next = all[index + 1];
     const end = xml.indexOf("</w:p>", from);
     if (!next || end < 0 || end > (next.index ?? 0)) return;
@@ -293,16 +238,13 @@ function fixSections(source: string) {
   return { xml: out + xml.slice(from), sections };
 }
 
-// Returns a copy of the file that docx-preview draws in full. Also returns
-// what was read from it on the way.
 async function prepare(file: Blob) {
   const { default: JSZip } = await import("jszip");
   const zip = await JSZip.loadAsync(file);
   let sections: Section[] = [];
   let incomplete = false;
-  // Styles that say if the space between two paragraphs of the same style is
-  // left out. It is left out between the items of a list. docx-preview does
-  // not read that. So it is read here. See fixParsed and fixSpacing.
+  // The Word reader skips the setting that hides space between neighbouring
+  // paragraphs with the same style. This is common in lists.
   const contextual = new Map<string, boolean>();
   for (const name of Object.keys(zip.files)) {
     if (
@@ -324,7 +266,7 @@ async function prepare(file: Blob) {
     }
     if (name === "word/document.xml") {
       ({ xml, sections } = fixSections(xml));
-      // charts and SmartArt and embedded objects are not drawn
+      // The Word reader leaves out charts, SmartArt and embedded objects.
       incomplete = /<(c:chart|dgm:relIds|w:object)\b/.test(xml);
     }
     zip.file(name, xml);
@@ -337,13 +279,10 @@ async function prepare(file: Blob) {
   };
 }
 
-// what makes a line of text as tall as it is
 const FONT = ["font-family", "font-size"];
-// how far a paragraph and its first line are moved in
 const INDENT = ["margin-inline-start", "text-indent"];
 
-// The tab stops of a style or paragraph added to those of the style it
-// builds on. A stop at the same place takes the place of the other.
+// A paragraph can replace an inherited tab stop at the same position.
 const addTabs = (base: any[] = [], own: any[] = []) => [
   ...base.filter(
     (stop) => !own.some((other) => other.position === stop.position),
@@ -351,23 +290,16 @@ const addTabs = (base: any[] = [], own: any[] = []) => [
   ...own,
 ];
 
-// Puts right what docx-preview read from the file before it draws it.
-// "contextual" says which styles leave out the space between two paragraphs
-// of the same style. Returns the ids of all styles that do.
 function fixParsed(parsed: any, contextual: Map<string, boolean>): string[] {
-  // A style in Word takes what it does not set itself from the style it is
-  // based on. docx-preview merges the two the wrong way round. Then the base
-  // style wins and every heading starts a new page because the top heading
-  // does. Do the merge here and remove the link. Then docx-preview leaves it.
+  // A style can override its base style. The Word reader applies them in the
+  // opposite order, so merge them here and remove the link to the base style.
   const styles: any[] = parsed.stylesPart?.styles ?? [];
   const byId = new Map(styles.map((style) => [style.id, style]));
   const done = new Set();
   const inherit = (style: any) => {
     if (done.has(style)) return;
     done.add(style);
-    // A list says how far its paragraphs are indented. A style that names a
-    // list and has an indent of its own wins over the list in Word. This
-    // notes which of the two the style ends up with. See "each" below.
+    // A paragraph style with its own indent overrides the indent from its list.
     const own = style.styles?.find((x: any) => x.target === "p")?.values ?? {};
     const indents = INDENT.some((name) => name in own)
       ? true
@@ -400,12 +332,11 @@ function fixParsed(parsed: any, contextual: Map<string, boolean>): string[] {
     let paragraph = style.styles.find((x: any) => x.target === "p");
     if (!paragraph)
       style.styles.push((paragraph = { target: "p", values: {} }));
-    // "Keep with next" is how a heading stays on the page of its text.
+    // Keep the heading on the same page as the paragraph that follows it.
     if (style.paragraphProps?.keepNext)
       paragraph.values["break-after"] = "avoid";
-    // docx-preview puts the font and the text size on the words only. The
-    // line then keeps the height of the font and size around it. Word makes
-    // a line as tall as the words on it.
+    // Set the paragraph font too. Otherwise the browser can use the surrounding
+    // font to work out the height of the line.
     const words = style.styles.find((x: any) => x.target === "span")?.values;
     for (const name of FONT) {
       if (words?.[name]) paragraph.values[name] = words[name];
@@ -418,25 +349,20 @@ function fixParsed(parsed: any, contextual: Map<string, boolean>): string[] {
     child.type === "break" && child.break === "lastRenderedPageBreak";
   const each = (element: any, paragraph?: any) => {
     if (element.type === "paragraph") paragraph = element;
-    // The part of a picture that is shown and how far it is turned go into a
-    // class. The picture is painted from that. See paintPictures.
     if (element.type === "image") {
       const [left, top, right, bottom] = element.srcRect ?? [0, 0, 0, 0];
       element.className =
         SHOWN + [left, top, right, bottom, element.rotation ?? 0].join("_");
     }
-    // docx-preview places tabs wrongly in an indented paragraph and loses the
-    // tab stops of a style. So each tab is swapped for a mark and layoutTabs
-    // places it later. The number of a footnote gets a mark before it. That
-    // lets fixNotes tell it from the number of an endnote.
+    // Mark tabs for layout once their positions can be measured. Mark footnotes
+    // so we can tell them apart from endnotes.
     element.children = element.children?.flatMap(
       (child: any, index: number) => {
         if (child.type === "footnoteReference") {
           return [{ type: "bookmarkStart", name: NOTE }, child];
         }
-        // Word saved a mark where each of its pages started. A mark of ours
-        // after it lets paginate start a page there too. The loop below may
-        // have put one there already.
+        // Word saves where each page starts. Some of these breaks already have a
+        // bookmark from the earlier loop over paragraphs.
         if (isSoft(child)) {
           return element.children[index + 1]?.name?.startsWith(PAGE_TOP)
             ? child
@@ -448,8 +374,7 @@ function fixParsed(parsed: any, contextual: Map<string, boolean>): string[] {
       },
     );
     element.children?.forEach((child: any) => each(child, paragraph));
-    // The text size of a tab does not make its line taller in Word. So a run
-    // that holds nothing but tabs gets no size at all.
+    // A run that contains only tabs should not make the line taller.
     if (
       element.type === "run" &&
       element.children?.length &&
@@ -461,14 +386,12 @@ function fixParsed(parsed: any, contextual: Map<string, boolean>): string[] {
         "line-height": "0",
       };
     }
-    // Word repeats the heading rows of a table on every page. See splitTable.
+    // Mark header rows so they can be repeated when a table crosses a page.
     if (element.type === "row" && element.isHeader) {
       element.className = `${element.className ?? ""} docx-head`;
     }
-    // Word saves the width it gave each column of a table. Left to itself
-    // the browser works out widths of its own from the text in the cells.
-    // The lines then break at other places than in Word and the table gets
-    // another height. So the saved widths are made to hold.
+    // Use the column widths saved by Word. If the browser picks its own widths,
+    // text may wrap differently and change where the table breaks across pages.
     if (element.type === "table") {
       const widths: number[] = (element.columns ?? []).map((column: any) =>
         parseFloat(column.width),
@@ -482,13 +405,11 @@ function fixParsed(parsed: any, contextual: Map<string, boolean>): string[] {
       }
     }
     if (element.type !== "paragraph") return;
-    // the same two things as for a style above
     const style = (element.cssStyle ??= {});
     if (element.keepNext) style["break-after"] = "avoid";
-    // docx-preview only starts a new page for this when a style asks for it
+    // The Word reader handles this setting on a style but misses it on a paragraph.
     if (element.pageBreakBefore) style["break-before"] = "column";
-    // See "inherit" above. docx-preview lets the list win. The indent of the
-    // style goes on the paragraph itself. The list cannot change it there.
+    // Set the indent on the paragraph so the list style cannot override it.
     const named = byId.get(element.styleName);
     if (
       !element.numbering &&
@@ -509,11 +430,10 @@ function fixParsed(parsed: any, contextual: Map<string, boolean>): string[] {
       const [value] = Array.from(values);
       if (values.size === 1 && value) style[name] = value;
     }
-    // an empty paragraph is as tall as the text size of its end mark
+    // Word uses the font size of the paragraph mark for an empty paragraph.
     if (!shows(element) && element.runProps?.fontSize) {
       style["font-size"] = element.runProps.fontSize;
     }
-    // a second mark that lists the tab stops of the paragraph
     const stops = addTabs(named?.paragraphProps?.tabs, element.tabs)
       .filter((stop: any) => stop.style !== "clear" && stop.style !== "bar")
       .map(
@@ -528,27 +448,21 @@ function fixParsed(parsed: any, contextual: Map<string, boolean>): string[] {
     }
   };
 
-  // Marks for the top of a page. They are bookmarks with a name that starts
-  // with PAGE_TOP and ends with what paginate has to do there:
-  // ""       Word started a page here the last time it saved the file.
-  // "start"  The same and the paragraph has no space above it. Word leaves
-  //          that space out at the top of a page. It keeps it when the page
-  //          starts a section or the paragraph asks for a new page itself.
-  // "break"  A paragraph after a page break. No space above it either.
-  // "rest"   What follows a page break in the same paragraph. docx-preview
-  //          draws it as a new paragraph but it is the rest of the first.
+  // A plain bookmark marks a page break saved by Word. The suffix tells us
+  // which spacing to use at the top of the page.
+  // "start" is a saved break where Word left out the space above the paragraph.
+  // "break" starts a paragraph after a manual page break, also without that space.
+  // "rest" continues the same paragraph after a manual page break.
   const shows = (element: any): boolean =>
     element.type === "text"
       ? !!element.text?.trim()
       : element.type === "image" || !!element.children?.some(shows);
-  // Finds the first break of a kind in the runs of a paragraph.
   const find = (runs: any[], wanted: (child: any) => boolean) => {
     const index = runs.findIndex((run) => run.children?.some(wanted));
     if (index < 0) return undefined;
     const children: any[] = runs[index].children;
     const at = children.findIndex(wanted);
     return {
-      // true when the paragraph shows something before the break
       before: [
         ...runs.slice(0, index),
         { children: children.slice(0, at) },
@@ -561,7 +475,7 @@ function fixParsed(parsed: any, contextual: Map<string, boolean>): string[] {
         }),
     };
   };
-  // what the paragraph before ended: a section or a page or neither
+  // Track whether the previous paragraph ended a section or a page.
   let section = true;
   let page = false;
   for (const paragraph of parsed.documentPart?.body?.children ?? []) {
@@ -574,8 +488,7 @@ function fixParsed(parsed: any, contextual: Map<string, boolean>): string[] {
         paragraph.pageBreakBefore ??
         byId.get(paragraph.styleName)?.paragraphProps?.pageBreakBefore
       );
-    // No mark when nothing follows the break. docx-preview would draw an
-    // empty paragraph for it.
+    // A bookmark after a final page break would create an empty paragraph.
     const hard = find(runs, isHard);
     if (hard?.follows) hard.mark("rest");
     const soft = find(runs, isSoft);
@@ -594,13 +507,9 @@ function fixParsed(parsed: any, contextual: Map<string, boolean>): string[] {
   return styles.filter((style) => style.contextual).map((style) => style.id);
 }
 
-// Gives every tab its width the way Word does. A tab runs to the next tab
-// stop of its paragraph. Past the last one it runs to the next default stop.
-// Tab stops are measured from the left edge of the text area. Text after a
-// right or centre stop is lined up at the stop. That text may run past the
-// right indent of the paragraph. That is how a page number in a table of
-// contents sits to the right of the titles. A stop past the text area ends
-// at its edge.
+// Word measures tab stops from the left edge of the text area. After the
+// last tab stop it uses the default spacing. Text can extend past a right
+// indent, as page numbers often do in a table of contents.
 function layoutTabs(root: HTMLElement, defaultStop: number) {
   const doc = root.ownerDocument;
   const view = doc.defaultView!;
@@ -611,9 +520,8 @@ function layoutTabs(root: HTMLElement, defaultStop: number) {
     const paragraph = tab.closest("p");
     if (paragraph) lines.set(paragraph, [...(lines.get(paragraph) ?? []), tab]);
   }
-  // A tab moves everything after it. So place the first tab of every
-  // paragraph and then the second and so on. Each round measures everything
-  // first and changes the page after. Then the browser lays it out once.
+  // Place the first tab in every paragraph before measuring the second.
+  // Collect the measurements before changing the layout.
   for (let index = 0; lines.size > 0; index += 1) {
     const changes: (() => void)[] = [];
     for (const [paragraph, tabs] of Array.from(lines)) {
@@ -641,7 +549,7 @@ function layoutTabs(root: HTMLElement, defaultStop: number) {
           return { at: Number(position) * PX_PER_PT, style, leader };
         },
       );
-      // A hanging indent works as a tab stop at the indent.
+      // A hanging indent also acts as a tab stop.
       if (parseFloat(view.getComputedStyle(paragraph).textIndent) < 0) {
         stops.push({ at: box.left - areaLeft, style: "left", leader: "" });
       }
@@ -654,15 +562,13 @@ function layoutTabs(root: HTMLElement, defaultStop: number) {
         leader: "",
       };
       const end = Math.min(stop.at, Math.max(areaWidth, at));
-      // the text from this tab to the next one. It is lined up at a right
-      // or centre stop
+      // A right or centre tab lines up the text that follows it.
       const after = doc.createRange();
       after.setStartAfter(tab);
       if (tabs[index + 1]) after.setEndBefore(tabs[index + 1]);
       else after.setEndAfter(paragraph.lastChild!);
       const aligned = stop.style !== "left" && stop.style !== "num";
-      // The way to the stop. Text centred on a stop ends half its width
-      // past it.
+      // Half the text sits past the stop for a centre tab.
       const width =
         end -
         at +
@@ -675,7 +581,6 @@ function layoutTabs(root: HTMLElement, defaultStop: number) {
             : stop.leader && stop.leader !== "none"
               ? ";border-bottom:1px solid"
               : "";
-      // how far the line runs past the right edge of the paragraph
       const hang = Math.max(0, end - (box.right - areaLeft));
       changes.push(() => {
         if (!aligned) {
@@ -683,12 +588,9 @@ function layoutTabs(root: HTMLElement, defaultStop: number) {
             `display:inline-block;width:${Math.max(0, width)}px` + line;
           return;
         }
-        // The tab and the text after it become one box that is as wide as
-        // the way to the stop and has the text at its end. So the text ends
-        // at the stop whatever its width is. A page number that is filled in
-        // later needs that. The browser cannot split the box over two lines.
-        // A margin below zero lets it run past the paragraph the way it does
-        // in Word.
+        // Keep the tab and its text on one line. A page number can change width
+        // later and still needs to end at the same stop. The negative margin lets
+        // it extend beyond the paragraph indent.
         const piece = doc.createElement("span");
         piece.style.cssText =
           "display:inline-flex;align-items:baseline;white-space:nowrap;" +
@@ -705,11 +607,8 @@ function layoutTabs(root: HTMLElement, defaultStop: number) {
   }
 }
 
-// Fonts to use when the font of the file is not on the device. Without one
-// the browser draws the text in its own font and that one has serifs. The
-// first fonts named are as wide as the font they stand in for. So lines break
-// at the same words. A font that is not listed gets a plain font without
-// serifs.
+// Choose fonts with similar letter widths so missing fonts change as few
+// line breaks as possible.
 const SIMILAR_FONTS: [RegExp, string][] = [
   [/calibri|aptos/i, "Calibri, Carlito, sans-serif"],
   [/cambria/i, "Caladea, serif"],
@@ -719,39 +618,31 @@ const SIMILAR_FONTS: [RegExp, string][] = [
   [/georgia|garamond|palatino|antiqua|bookman|century/i, "serif"],
 ];
 
-// Changes every style of the drawn document. That is the rules of its style
-// sheets and the style on each element.
-// A font gets a similar font to fall back on. See SIMILAR_FONTS.
-// Word counts line spacing in lines of the font. A line of Arial is 1.15 times
-// its size and a line of Calibri 1.22 times. CSS counts in font sizes. So the
-// spacing docx-preview wrote is too tight. Single spacing becomes the line of
-// the font itself. Any other spacing is multiplied by the line of the font.
-// That value is written down wherever a font is set.
-// Where the first line of a paragraph hangs out to the left this also writes
-// down how far. The number of a list item needs that. See EXTRA_CSS.
-function fixStyles(doc: Document, body: HTMLElement) {
+// Word measures line spacing from the normal height of a line in that font.
+// CSS uses the font size, which can be smaller.
+async function fixStyles(doc: Document, body: HTMLElement) {
+  // The line height of each font. An empty font name means the document font.
   const lines = new Map<string, number>();
-  // How tall one line of a font is. "" is the font of plain text.
-  const lineOf = (font: string) => {
-    if (!lines.has(font)) {
-      const probe = doc.createElement("p");
-      probe.textContent = "x";
-      // big letters because the browser rounds the line of a small size
-      probe.style.cssText =
-        "font-size:100px;line-height:normal;margin:0;min-height:0";
-      probe.style.fontFamily = font;
-      (body.querySelector("article") ?? body).appendChild(probe);
-      lines.set(font, probe.getBoundingClientRect().height / 100 || 1.15);
-      probe.remove();
-    }
-    return lines.get(font)!;
+  const article = body.querySelector("article") ?? body;
+  // Measure the line height of a font by putting one big letter on the page.
+  // A big letter makes the rounding error small. The probe must show only the
+  // line. So it sits outside the text flow and has no margin or border or
+  // padding. Otherwise a table the text wraps around or a border the document
+  // puts on paragraphs makes the line look taller than it is.
+  const probeFor = (font: string) => {
+    const probe = doc.createElement("p");
+    probe.textContent = "x";
+    probe.style.cssText =
+      "font-size:100px;line-height:normal;margin:0;border:0;padding:0;min-height:0;position:absolute";
+    probe.style.fontFamily = font;
+    article.appendChild(probe);
+    return probe;
   };
-  const change = (style: CSSStyleDeclaration) => {
-    const spacing = Number(style.lineHeight);
-    if (spacing === 1) style.lineHeight = "normal";
-    else if (spacing) {
-      style.lineHeight = `calc(${spacing} * var(${LINE}, ${lineOf("")}))`;
-    }
+  // The styles that need a line height. They are measured in a second pass so
+  // a substitute font loads first and its real line height is used.
+  const styled: CSSStyleDeclaration[] = [];
+  const substitute = (style: CSSStyleDeclaration) => {
+    styled.push(style);
     if (style.fontFamily) {
       if (!/(^|[\s,])(sans-serif|serif|monospace)$/.test(style.fontFamily)) {
         const similar = SIMILAR_FONTS.find(([name]) =>
@@ -759,27 +650,30 @@ function fixStyles(doc: Document, body: HTMLElement) {
         );
         style.fontFamily += `, ${similar?.[1] ?? "sans-serif"}`;
       }
-      style.setProperty(LINE, String(lineOf(style.fontFamily)));
     }
     const indent = style.textIndent;
     if (indent) {
       style.setProperty(HANG, indent.startsWith("-") ? indent.slice(1) : "0pt");
     }
   };
+  const measure = (style: CSSStyleDeclaration) => {
+    const spacing = Number(style.lineHeight);
+    if (spacing === 1) style.lineHeight = "normal";
+    else if (spacing) {
+      style.lineHeight = `calc(${spacing} * var(${LINE}, ${lines.get("")}))`;
+    }
+    if (style.fontFamily) {
+      style.setProperty(LINE, String(lines.get(style.fontFamily)));
+    }
+  };
   for (const sheet of Array.from(doc.styleSheets)) {
     for (const rule of Array.from(sheet.cssRules) as CSSStyleRule[]) {
-      // Only rules for elements. An embedded font has a rule of its own that
-      // must stay as it is. And not the rule in EXTRA_CSS that reads the
-      // value this writes.
+      // Skip font rules and the list rule that already reads the hanging indent.
       if (rule.selectorText && !rule.style.minWidth.includes(HANG)) {
-        change(rule.style);
+        substitute(rule.style);
       }
-      // In a table of Word the style of a paragraph wins over the style of
-      // the table. So does the default paragraph style. docx-preview writes
-      // selectors that let the table win. Longer ones turn it round.
-      // And docx-preview gives the default style to every paragraph. Word
-      // gives it to a paragraph with no style of its own. A style that
-      // builds on it has its values already. See fixParsed.
+      // In Word, a paragraph style wins over a table style. Give named paragraph
+      // styles more weight and use the default only where no style was set.
       const selector = rule.selectorText ?? "";
       if (/^(p|span)\.[^,]+$/.test(selector)) {
         rule.selectorText = `.docx ${selector}`;
@@ -796,15 +690,34 @@ function fixStyles(doc: Document, body: HTMLElement) {
       '[style*="line-height"],[style*="text-indent"],[style*="font-family"]',
     ),
   )) {
-    change(element.style);
+    substitute(element.style);
+  }
+  // A substitute font only starts to load when a letter on the page needs it.
+  // The letter we measure can be missing from the real font and then it falls
+  // back to the substitute. So put a probe for every font on the page before we
+  // wait. The fonts load while we wait. Measuring after the wait would ask too
+  // late and read a fallback height.
+  const probes = new Map<string, HTMLElement>([["", probeFor("")]]);
+  for (const style of styled) {
+    if (style.fontFamily && !probes.has(style.fontFamily)) {
+      probes.set(style.fontFamily, probeFor(style.fontFamily));
+    }
+  }
+  body.getBoundingClientRect();
+  await doc.fonts.ready;
+  for (const [font, probe] of probes) {
+    lines.set(font, probe.getBoundingClientRect().height / 100 || 1.15);
+    probe.remove();
+  }
+  for (const style of styled) {
+    measure(style);
   }
 }
 
-// Leaves out the space between two paragraphs of the same style. It does so
-// for the styles that say so. "styles" holds their ids.
+// Some Word styles leave no gap between two paragraphs with the same style.
 function fixSpacing(body: HTMLElement, styles: string[]) {
   for (const id of styles) {
-    // the class docx-preview gives to a paragraph of this style
+    // Use the same class name the Word reader gives this style.
     const name = CSS.escape(
       `docx_${id.replace(/[ .]+/g, "-").replace(/&+/g, "and").toLowerCase()}`,
     );
@@ -817,9 +730,8 @@ function fixSpacing(body: HTMLElement, styles: string[]) {
   }
 }
 
-// docx-preview lists the footnotes of a page with numbers that start at 1 on
-// every page. Word counts on through the document and writes the number small
-// in front of the note.
+// The Word reader starts the footnotes at one on each page. Number both the
+// references and the notes in order through the document.
 function fixNotes(sheets: HTMLElement[]) {
   let number = 0;
   for (const sheet of sheets) {
@@ -828,7 +740,6 @@ function fixNotes(sheets: HTMLElement[]) {
     list?.classList.add("docx-notes");
     marks.forEach((mark, index) => {
       number += 1;
-      // the number in the text comes right after its mark
       if (mark.nextElementSibling?.matches("sup")) {
         mark.nextElementSibling.textContent = String(number);
       }
@@ -840,10 +751,8 @@ function fixNotes(sheets: HTMLElement[]) {
   }
 }
 
-// What the mark before a floating picture says. First what its place across
-// the page is measured from. Then if that is an offset or a way to line up.
-// Then the value. Then the same three for its place down the page. Last "1"
-// when it lies behind the text.
+// For each axis, the bookmark gives the starting edge, the kind of position
+// and its value. The last value is "1" if the picture is behind the text.
 const floatMark = (image: Element) => {
   const mark = image.closest("p > *")?.previousElementSibling;
   return mark?.id.startsWith(FLOATS)
@@ -851,21 +760,15 @@ const floatMark = (image: Element) => {
     : undefined;
 };
 
-// Word measures the place of a picture in a unit of its own
+// Word uses 12700 units per point for picture positions.
 const emuPixels = (length: string) => (Number(length) / 12700) * PX_PER_PT || 0;
 
 const isEmpty = (element: Element) =>
   !element.textContent?.trim() && !element.querySelector("img,svg,table,math");
 
-// Puts pictures where Word has them. A picture that lies over or behind the
-// text takes no room on the page. docx-preview gives it a box of no size but
-// the picture in it still pushes text to the next page. So hide the picture.
-// It is painted from the place of its box. See findPictures.
-// And docx-preview lets text run beside every other picture that is anchored
-// in the text. Word only does that when there is room. So beside a wide
-// picture it has no text. Writers often put empty lines there. Those must
-// stay beside the picture or they take the room twice. So the first paragraph
-// with text after a wide picture starts below it.
+// Pictures in front of or behind text are painted later. Hide them during
+// layout so they do not push text onto another page. For wide pictures,
+// let blank paragraphs sit beside them and start the next text below.
 function fixPictures(body: HTMLElement) {
   const view = body.ownerDocument.defaultView!;
   for (const picture of Array.from(body.querySelectorAll("img"))) {
@@ -873,10 +776,8 @@ function fixPictures(body: HTMLElement) {
     if (box.style.height === "0px") picture.style.display = "none";
     const area = box.closest("td,th,article,header,footer");
     if (!box.style.float || !area) continue;
-    // docx-preview puts every picture that text runs beside at the left
-    // edge. Word has it as far in and as far down as the file says. A
-    // picture nearer the right edge is hung there. Then text can still run
-    // beside it.
+    // Float the picture at the nearer edge and keep the offset Word saved.
+    // This leaves room for the text to wrap beside it.
     const [fromX, kindX, valueX, fromY, kindY, valueY] =
       floatMark(picture) ?? [];
     if (kindX === "posOffset") {
@@ -904,25 +805,23 @@ function fixPictures(body: HTMLElement) {
 }
 
 type Flow = {
-  // the page element docx-preview made. It can be many pages long
+  // A single sheet can span several printed pages.
   sheet: HTMLElement;
-  // its content laid out in columns that are each one page
+  // Each column holds one page of text.
   body: HTMLElement;
   pages: number;
-  // 1 when the text is drawn at its own size and less when it is smaller
   zoom: number;
   width: number;
   height: number;
   section: Section;
-  // true for the first pages of a section
+  // Set on the first group of pages in a section.
   first: boolean;
-  // the page number of its first page
+  // Word's page number for the first page in this group.
   number: number;
 };
 
 function formatNumber(value: number, format: string): string {
-  // A real page number is small. Anything else is drawn as a plain number so
-  // a bad value in the file cannot make roman or letter build a huge string.
+  // An unusually large page number would take too many letters to write out.
   if (!Number.isInteger(value) || value < 1 || value > 100000) {
     return String(value);
   }
@@ -968,7 +867,7 @@ function formatNumber(value: number, format: string): string {
   }
 }
 
-// True when a paragraph shows something before or after a mark in it.
+// Look for text or a picture on the chosen side of the mark.
 function showsBeside(paragraph: Element, mark: Element, after: boolean) {
   const range = paragraph.ownerDocument.createRange();
   range.selectNodeContents(paragraph);
@@ -983,16 +882,13 @@ function showsBeside(paragraph: Element, mark: Element, after: boolean) {
   );
 }
 
-// The rest of a paragraph that started on the page before is no new
-// paragraph. It has no space above it and no first line indent and no list
-// number. See EXTRA_CSS.
+// A paragraph that continues on the next page keeps its list number on the first page.
 function drawAsRest(paragraph: HTMLElement) {
   paragraph.style.marginTop = "0";
   paragraph.style.textIndent = "0";
   paragraph.classList.add("docx-rest");
 }
 
-// Splits a paragraph in two at a mark in it and returns the second part.
 function splitParagraph(paragraph: HTMLElement, mark: Element) {
   const range = paragraph.ownerDocument.createRange();
   range.setStartBefore(mark);
@@ -1004,12 +900,8 @@ function splitParagraph(paragraph: HTMLElement, mark: Element) {
   return rest;
 }
 
-// Splits a table in two before a row. The rows before it move to a new table
-// in front of the first. The table itself keeps the row and what follows. It
-// also gets a copy of the heading rows because Word repeats those on every
-// page. A cell that was merged with the cells above it is hidden in what
-// docx-preview drew. In the row such a cell is shown again. The hidden cells
-// below it are merged into it.
+// Keep the heading rows on both pages. If a merged cell crosses the break,
+// start it again in the first row on the next page.
 function splitTable(row: Element) {
   const table = row.parentElement!;
   const head = table.cloneNode(false) as HTMLElement;
@@ -1043,21 +935,12 @@ function splitTable(row: Element) {
   }
 }
 
-// Splits what docx-preview drew into paper pages and returns them as flows.
-// A flow is a stretch of text that is laid out on its own. Its columns are
-// as wide and as tall as the text area of a page. So the browser breaks it
-// the way it breaks text for print. It breaks between lines and keeps a
-// heading on the page of its text. A new flow starts where Word started a
-// page the last time it saved the file. So the pages here start where they
-// do in Word.
-// Also collects the headers and footers by the part they were drawn from and
-// the page setup they were drawn for. Their place on the page depends on its
-// margins.
+// Use Word's saved page breaks where they still fit. Between breaks the
+// browser lays out the text in columns, each the size of a page.
 function paginate(sheets: HTMLElement[], sections: Section[]) {
   const flows: Flow[] = [];
   const ends = new Map<string, HTMLElement>();
   const marked = `[id^="${PAGE_TOP}"]`;
-  // What the marks at the start of a paragraph say. See fixParsed.
   const tops = (paragraph?: Element | null) =>
     paragraph?.matches("p")
       ? Array.from(paragraph.querySelectorAll(marked))
@@ -1068,11 +951,10 @@ function paginate(sheets: HTMLElement[], sections: Section[]) {
     const content = Array.from(sheet.children).filter(
       (child) => !/^(HEADER|FOOTER)$/.test(child.tagName),
     ) as HTMLElement[];
-    // a sheet with nothing on it is a page break that Word did not show
     return { sheet, content, empty: content.every(isEmpty) };
   });
   let sectionIndex = 0;
-  // the section of the last sheet and of the last sheet that had content
+  // An empty sheet can have a header or footer even though we skip its body.
   let drawnFor: Section | undefined;
   let shownFor: Section | undefined;
   let number = 0;
@@ -1080,8 +962,7 @@ function paginate(sheets: HTMLElement[], sections: Section[]) {
     const doc = sheet.ownerDocument;
     const section = sections[sectionIndex] ?? sections[sections.length - 1];
     sectionIndex += sheet.querySelectorAll(`[id^="${SECTION_END}"]`).length;
-    // docx-preview drew the first page header and footer on the first sheet
-    // of a section with a title page. It drew the usual ones on every other.
+    // A title page can have its own header and footer.
     const drawn =
       section?.titlePage && drawnFor !== section ? "first" : "default";
     drawnFor = section;
@@ -1098,8 +979,7 @@ function paginate(sheets: HTMLElement[], sections: Section[]) {
     if (empty) return;
     let first = shownFor !== section;
     shownFor = section;
-    // Measure the text area while the sheet is still whole: from the end of
-    // the header to the start of the footer.
+    // Measure the space for text before moving the header or footer.
     const box = sheet.getBoundingClientRect();
     const style = doc.defaultView!.getComputedStyle(sheet);
     const height = parseFloat(style.minHeight) || box.height;
@@ -1111,9 +991,7 @@ function paginate(sheets: HTMLElement[], sections: Section[]) {
       ? box.bottom - footer.getBoundingClientRect().top
       : parseFloat(style.paddingBottom);
     const width = box.width - left - right;
-    // Puts a flow into its columns and returns how many pages it takes.
-    // With a zoom below 1 the page is laid out bigger than it is. It is
-    // drawn that much smaller later.
+    // For smaller text, give each column more room and scale it down when drawing.
     const layout = (body: HTMLElement, zoom: number) => {
       body.style.cssText =
         `position:absolute;left:${left / zoom}px;top:${above / zoom}px;` +
@@ -1128,21 +1006,14 @@ function paginate(sheets: HTMLElement[], sections: Section[]) {
       );
     };
 
-    // Cut the sheet where Word started its pages. A mark can be at the start
-    // of a paragraph or in the middle of one or in a row of a table.
     const notes = sheet.querySelector<HTMLElement>(":scope > .docx-notes");
-    // the articles that are not cut off yet and the parts that are
     const rest = content.filter((child) => child !== notes);
     const parts: HTMLElement[][] = [];
-    // how many pages each part is in Word. The last one is for the rest
+    // Page count for each part, based on the breaks Word saved.
     const wordPages = [1];
-    // how often Word broke a cell or a row over two pages
     const broken = new Map<Element, number>();
-    // A file can hold marks from an older layout that Word has not cleared
-    // away. So a mark only counts when the text since the last page start
-    // nearly fills a page here. That is measured before anything is moved.
-    // It needs how far down each mark is and how tall each footnote is. A
-    // footnote takes room on the page of its number.
+    // Word can leave old page breaks in the file. Measure each break before moving
+    // any text, and count the space its footnotes need.
     const marks = Array.from(sheet.querySelectorAll(marked));
     const tall = height - above - below;
     const down = (element: Element) => element.getBoundingClientRect().top;
@@ -1164,7 +1035,7 @@ function paginate(sheets: HTMLElement[], sections: Section[]) {
             : sum,
         0,
       );
-      // Text in newspaper columns is not laid out down the page yet.
+      // In a document with several columns, height alone cannot tell us where a page ends.
       const columns = Number(article.style.columnCount) > 1;
       if (!columns && placed[index] - pageTop + noteRoom < 0.7 * tall) return;
       let node: Element = mark;
@@ -1173,15 +1044,12 @@ function paginate(sheets: HTMLElement[], sections: Section[]) {
       while (row?.parentElement?.closest("tr")) {
         row = row.parentElement.closest("tr");
       }
-      // the first thing on the new page
       let next: Element | null = null;
       if (row?.parentElement === node) {
         let cell: Element = mark;
         while (cell.parentElement !== row) cell = cell.parentElement!;
-        // A mark in the middle of a cell means Word broke the row over two
-        // pages. The row stays whole here and its part is a page longer.
-        // Word puts such a mark in every cell of the row. So the cell with
-        // the most marks says how many pages the row is.
+        // Keep the row together here. Word can mark the same break in several cells,
+        // so count the breaks in the cell with the most.
         if (showsBeside(cell, mark, false)) {
           const times = (broken.get(cell) ?? 0) + 1;
           broken.set(cell, times);
@@ -1192,8 +1060,7 @@ function paginate(sheets: HTMLElement[], sections: Section[]) {
           }
           return;
         }
-        // The row starts a page. When only heading rows come before it the
-        // table does.
+        // If only heading rows come before this row, move the whole table.
         let before = row.previousElementSibling;
         while (before?.matches(".docx-head")) {
           before = before.previousElementSibling;
@@ -1208,8 +1075,7 @@ function paginate(sheets: HTMLElement[], sections: Section[]) {
             : node.nextElementSibling;
       }
       if (!next) return;
-      // What comes before it is a part of its own. Only that is moved. So a
-      // long document is not moved once for every page.
+      // Move the part before the break once. The rest can stay where it is.
       const part = rest.splice(0, rest.indexOf(article));
       if (next !== article.firstElementChild) {
         const before = article.cloneNode(false) as HTMLElement;
@@ -1224,20 +1090,16 @@ function paginate(sheets: HTMLElement[], sections: Section[]) {
       pageTop = placed[index];
     });
     parts.push(rest);
-    // Word wrote a mark at the start of the next sheet when it knew where
-    // the page before it ended. Then the last part here is one page too.
+    // A saved break at the start of the next sheet tells us where this one ended.
     const after = all.slice(index + 1).find((next) => !next.empty);
     const known = tops(after?.content[0].firstElementChild).some(
       (kind) => kind === "" || kind === "start",
     );
 
-    // The text no longer holds the footer down. This keeps it at the bottom
-    // of the page. Its pictures are measured there later.
+    // Keep the footer in place while moving the text into columns.
     sheet.insertBefore(doc.createElement("div"), footer).style.flex = "1";
     parts.forEach((articles, order) => {
-      // Empty paragraphs at the end of a page show nothing. Writers use them
-      // to push text to the next page. Here they could push themselves onto
-      // a page of their own.
+      // Trailing empty paragraphs can push a blank page into the preview.
       const end = articles[articles.length - 1];
       while (
         end.lastElementChild?.matches("p") &&
@@ -1255,7 +1117,6 @@ function paginate(sheets: HTMLElement[], sections: Section[]) {
       const body = doc.createElement("div");
       body.className = "docx";
       body.append(...articles);
-      // the footnotes that are named in this part
       const named = body.querySelectorAll(`[id="${NOTE}"]`).length;
       const list =
         notes && named ? (notes.cloneNode(false) as HTMLElement) : undefined;
@@ -1266,13 +1127,9 @@ function paginate(sheets: HTMLElement[], sections: Section[]) {
       sheet.insertBefore(body, footer);
       let zoom = 1;
       let pages = layout(body, zoom);
-      // More pages here than in Word means the text came out a little
-      // longer than there. Small differences in how a browser and Word
-      // measure text do that. So draw it a little smaller as long as that
-      // makes it fit. Word does not save a mark for every page. So a part
-      // can be more pages there than the marks say. Then a size that is
-      // only a little smaller and saves a page is used. A last page with a
-      // few lines on it is most often text that came out too long.
+      // Text can wrap a little earlier in the browser than in Word. Try a smaller
+      // size when it spills past a saved break. If Word skipped some breaks, use
+      // only a small change that saves a page.
       const fits = wordPages[order];
       if ((order < parts.length - 1 || known) && pages > fits) {
         let saves = 1;
@@ -1287,9 +1144,7 @@ function paginate(sheets: HTMLElement[], sections: Section[]) {
         if (zoom === 1) zoom = saves;
         pages = layout(body, zoom);
       }
-      // Word has footnotes at the bottom of the page. Here they come after
-      // the text. So when they are all on one page they are moved down to
-      // its end.
+      // Move footnotes to the bottom when they all fit on one page.
       const rects = list?.getClientRects();
       if (list && rects?.length === 1) {
         const room = body.getBoundingClientRect().bottom - rects[0].bottom;
@@ -1319,24 +1174,21 @@ function paginate(sheets: HTMLElement[], sections: Section[]) {
 type Picture = {
   image: HTMLImageElement;
   page: number;
-  // the middle of the picture on its page and its size
+  // The centre of the picture, measured from the top left of its page.
   x: number;
   y: number;
   width: number;
   height: number;
-  // true for a picture that lies behind the text
   behind: boolean;
 };
 
-// docx-preview writes sizes in points
+// The renderer gives picture sizes in points.
 const pixels = (length: string) => parseFloat(length) * PX_PER_PT || 0;
 
-// the size of a page and the place of the text area on it
 type Paper = { width: number; height: number; text: DOMRect };
 
-// Finds the pictures in a drawn element and where each one is on its page.
-// "left" and "top" are the corner of the first page and "pitch" is the way
-// from one page to the next.
+// Measure from the top left of the first page. The pitch is the distance
+// between the left edges of two pages laid out side by side.
 function findPictures(
   root: Element,
   left: number,
@@ -1349,8 +1201,7 @@ function findPictures(
     if (image.style.display !== "none") {
       const box = image.getBoundingClientRect();
       const x = box.left + box.width / 2 - left;
-      // A header or footer is drawn once and not in a flow so its pitch is
-      // Infinity. Then there is one page and no page to take away.
+      // Headers and footers have no next column, so their pitch is Infinity.
       const page = Number.isFinite(pitch)
         ? Math.max(0, Math.floor(x / pitch))
         : 0;
@@ -1364,9 +1215,8 @@ function findPictures(
         behind: false,
       };
     }
-    // A hidden picture floats over the text. Its place is worked out here
-    // from the mark that fixPart left before its run. It is on the page
-    // where the paragraph it is anchored in starts.
+    // Floating pictures are hidden during layout. Use the saved position and
+    // the page where the paragraph starts to place them.
     const width = pixels(image.style.width);
     const height = pixels(image.style.height);
     const paragraph = image.closest("p") ?? image;
@@ -1376,10 +1226,8 @@ function findPictures(
     const [fromX, kindX, valueX, fromY, kindY, valueY, behind] =
       floatMark(image) ??
       "column_posOffset_0_paragraph_posOffset_0_0".split("_");
-    // What a place can be measured in. Each is where it starts on the page
-    // and how long it is. Anything else is the text area across the page and
-    // the paragraph down the page. Word counts the space above a paragraph
-    // as part of it. The browser drops that space at the top of a page.
+    // Word can place a picture relative to the page, its margins or a paragraph.
+    // Each pair gives the start and size of that area.
     const { text } = paper;
     const across: Record<string, number[]> = {
       page: [0, paper.width],
@@ -1394,8 +1242,6 @@ function findPictures(
     };
     const above = parseFloat(view.getComputedStyle(paragraph).marginTop);
     const start = Math.max(line.top - above, root.getBoundingClientRect().top);
-    // One edge of the picture. It is moved by an offset from the start of
-    // what it is measured in or lined up inside it.
     const edge = (
       kind: string,
       value: string,
@@ -1425,10 +1271,8 @@ function findPictures(
   });
 }
 
-// Paints pictures onto a page. The text of a page is drawn by the browser
-// from an SVG and Safari leaves out the pictures inside an SVG. So they are
-// painted here and each in its place. "behind" picks the ones that lie
-// behind the text.
+// Safari can leave pictures out of the SVG. Draw them directly on the canvas
+// in front of or behind the text, as Word does.
 function paintPictures(
   context: CanvasRenderingContext2D,
   pictures: Picture[],
@@ -1460,21 +1304,157 @@ function paintPictures(
   }
 }
 
+// The box is in pixels on the page image. A word that wraps has a box on
+// each line. The rest flag tells the viewer to leave out the space between them.
+export type PageWord = [
+  text: string,
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+  rest?: boolean,
+];
+
+// The viewer puts this text over the page image so the browser can find words.
+export type PageText = {
+  width: number;
+  height: number;
+  words: PageWord[];
+};
+
+// Save word positions in pixels for the pages we draw. The number or bullet of
+// a list item is drawn by the style sheet and is not part of the text. So it
+// cannot be found.
+function findWords(
+  root: Element,
+  left: number,
+  top: number,
+  pitch: number,
+  scale: number,
+  pages: number,
+): PageWord[][] {
+  const doc = root.ownerDocument;
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const range = doc.createRange();
+  const between = doc.createRange();
+  const found: PageWord[][] = [];
+  // Round to one decimal place to keep the saved word positions small.
+  const round = (length: number) => Math.round(length * 10) / 10;
+  const size = (length: number) => round(length * scale);
+  const across = Number.isFinite(pitch) ? pitch : 0;
+  // Two pieces of text belong to one word when nothing but styling lies between
+  // them in the same paragraph. A tab or a line break or a picture starts a new
+  // word.
+  const sameWord = (before: Node, after: Node) => {
+    const paragraph = after.parentElement?.closest("p");
+    if (!paragraph || before.parentElement?.closest("p") !== paragraph) {
+      return false;
+    }
+    between.setStartAfter(before);
+    between.setEndBefore(after);
+    return !between
+      .cloneContents()
+      .querySelector(
+        `:not(span):not(a):not(sub):not(sup):not(ins):not(del),[id="${TAB}"]`,
+      );
+  };
+  // Word can split one word across text nodes, even in the middle of a line.
+  let open: PageWord | undefined;
+  let openNode: Node = root;
+  let openPage = 0;
+  let past = false;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = (node as Text).data;
+    if (/^\s/.test(text)) open = undefined;
+    // After the last page we draw most text is not needed. One box around
+    // the whole text shows that without a look at each word. Do not take this
+    // short cut in the middle of a word because a zero width joiner has a box
+    // here but none when each word is measured on its own.
+    if (past && !open) {
+      range.selectNodeContents(node);
+      if (range.getBoundingClientRect().left - left >= pages * across) {
+        continue;
+      }
+    }
+    for (const match of Array.from(text.matchAll(/\S+/g))) {
+      const start = match.index ?? 0;
+      const end = start + match[0].length;
+      // A word that wraps needs a separate box on each line.
+      for (let from = start, to = end; from < end; from = to, to = end) {
+        range.setStart(node, from);
+        range.setEnd(node, to);
+        let boxes = range.getClientRects();
+        if (boxes.length > 1) {
+          for (to = from + 1; to < end; to += 1) {
+            range.setEnd(node, to + 1);
+            if (range.getClientRects().length > 1) break;
+          }
+          range.setEnd(node, to);
+          boxes = range.getClientRects();
+        }
+        const box = boxes[0];
+        if (!box?.width || !box.height) continue;
+        const x = box.left - left;
+        const page = across
+          ? Math.max(0, Math.floor((x + box.width / 2) / across))
+          : 0;
+        // A wide table or a large indent can put a word past the pages we draw
+        // while the text below it is back on one of them. So skip the word and
+        // keep looking.
+        if (page >= pages) {
+          past = true;
+          open = undefined;
+          continue;
+        }
+        let word: PageWord = [
+          text.slice(from, to),
+          size(x - page * across),
+          size(box.top - top),
+          size(box.width),
+          size(box.height),
+        ];
+        // The rest of a word that started on the page before is a new word here.
+        const joins = page === openPage;
+        if (from > start && joins) word[5] = true;
+        if (
+          open &&
+          from === 0 &&
+          joins &&
+          Math.abs(open[2] - word[2]) < word[4] / 2 &&
+          Math.abs(open[1] + open[3] - word[1]) < word[4] / 10
+        ) {
+          open[0] += word[0];
+          open[3] = round(word[1] + word[3] - open[1]);
+          word = open;
+        } else {
+          // A subscript sits lower than the letters around it and a word can
+          // wrap where its styling changes. Such a piece keeps its own box but
+          // gets no space before it.
+          if (open && from === 0 && joins && sameWord(openNode, node)) {
+            word[5] = true;
+          }
+          (found[page] ??= []).push(word);
+        }
+        open = to === text.length ? word : undefined;
+        openNode = node;
+        openPage = page;
+      }
+    }
+  }
+  return found;
+}
+
 export type DocxPages = {
-  // one picture for each page from the first page on
   images: string[];
-  // a small picture of the first page
+  texts: PageText[];
   preview: string;
-  // how many pages the file has
+  // Includes pages beyond the preview limit.
   pageCount: number;
-  // true when the file has something that cannot be drawn like a chart
+  // Set when the file contains something we cannot draw, such as a chart.
   incomplete: boolean;
 };
 
-// Draws a Word file and returns its first pages as pictures of the given
-// width. "toJpeg" turns a canvas into a JPEG and returns "" when it cannot.
-// Drawing stops at the first page that cannot be drawn. So no page is left
-// out in between.
+// Stop at the first page we cannot draw so the pictures keep their page numbers.
 export async function docxToPageImages(
   source: Blob,
   maxPages: number,
@@ -1486,7 +1466,7 @@ export async function docxToPageImages(
   const { file, sections, incomplete, contextual } = await prepare(source);
   const frame = document.createElement("iframe");
   frame.setAttribute("sandbox", "allow-same-origin");
-  // It has to be laid out to be measured but nobody should see it.
+  // Keep the frame hidden but let the browser lay out its contents.
   frame.style.cssText =
     "position:fixed;left:0;top:0;width:1200px;height:900px;border:0;visibility:hidden;pointer-events:none";
   frame.srcdoc = FRAME_HTML;
@@ -1500,12 +1480,11 @@ export async function docxToPageImages(
     const styles = doc.body.appendChild(doc.createElement("div"));
     const body = doc.body.appendChild(doc.createElement("div"));
     const options = {
-      // Word saves where its pages started the last time. paginate uses
-      // those marks itself because docx-preview only sees some of them.
+      // Let paginate handle Word's saved page breaks.
       ignoreLastRenderedPageBreak: true,
-      // fonts as data links because a font inside an SVG has to be one
+      // Embed the fonts so the SVG can use them.
       useBase64URL: true,
-      // an embedded web page could run code
+      // Skip embedded web pages because they can contain scripts.
       renderAltChunks: false,
     };
     const parsed = await parseAsync(file, options);
@@ -1514,16 +1493,19 @@ export async function docxToPageImages(
       (node.nodeName === "STYLE" ? styles : body).appendChild(node);
     }
     styles.appendChild(doc.createElement("style")).textContent = EXTRA_CSS;
-    // docx-preview sizes drawn shapes in the next frame. Wait for that frame
-    // or a moment when the page is hidden and no frame comes.
+    // The renderer sizes shapes in the next frame. A hidden tab may never get one.
     await new Promise((resolve) => {
       requestAnimationFrame(resolve);
       setTimeout(resolve, 200);
     });
+    // Wait for the embedded fonts from the file so the layout below uses them.
+    await doc.fonts.ready;
     const sheets = Array.from(
       body.querySelectorAll<HTMLElement>("section.docx"),
     );
-    fixStyles(doc, body);
+    // fixStyles adds substitute fonts like Caladea for Cambria and waits for
+    // them so the line heights and the word boxes use the real font.
+    await fixStyles(doc, body);
     fixSpacing(body, tight);
     fixNotes(sheets);
     fixPictures(body);
@@ -1533,8 +1515,7 @@ export async function docxToPageImages(
     const pageCount = flows.reduce((sum, flow) => sum + flow.pages, 0);
 
     const serializer = new XMLSerializer();
-    // The text of a page as it goes into an SVG. Its pictures are painted
-    // apart. So each is swapped for one that shows nothing and loads at once.
+    // Pictures are drawn separately. Leave a blank image in each one's place.
     const pageText = (node: Node) =>
       serializer
         .serializeToString(node)
@@ -1547,16 +1528,20 @@ export async function docxToPageImages(
     const css = serializer.serializeToString(cssElement);
 
     const images: string[] = [];
+    const texts: PageText[] = [];
     let preview = "";
-    // A list number in Word counts on from the pages before. These empty
-    // copies of the numbered paragraphs so far let each flow count on.
+    // The words in a header or footer are measured here in a copy of the page.
+    const probe = doc.body.appendChild(doc.createElement("div"));
+    probe.className = "docx-wrapper";
+    probe.style.cssText =
+      "position:absolute;left:0;top:0;display:block;padding:0";
+    // Empty copies of earlier list items keep the numbering going across pages.
     let numbered = "";
     drawing: for (const flow of flows) {
       if (images.length >= maxPages) break;
       const content = Array.from(flow.body.childNodes).map(pageText).join("");
       const corner = flow.body.getBoundingClientRect();
-      // The header and footer are drawn at their own size. The text is drawn
-      // at the zoom of its flow. See paginate.
+      // Only the body text shrinks. The header and footer keep their original size.
       const zooms = [1, flow.zoom];
       const area = flow.body.style;
       const text = new DOMRect(
@@ -1582,6 +1567,15 @@ export async function docxToPageImages(
         big.width,
         big,
       );
+      const scale = pageWidth / flow.width;
+      const words = findWords(
+        flow.body,
+        corner.left - text.x,
+        corner.top - text.y,
+        big.width,
+        scale * flow.zoom,
+        Math.min(flow.pages, maxPages - images.length),
+      );
       const setup = flow.sheet.getAttribute("style");
       const background = doc.defaultView!.getComputedStyle(
         flow.sheet,
@@ -1593,15 +1587,17 @@ export async function docxToPageImages(
           from + maxPages - images.length,
         );
         if (to <= from) break;
-        // The pages of this batch side by side in two layers. One layer is
-        // the papers with their headers and footers. The other is the text
-        // in its columns. Word draws the text layer over the other. A picture
-        // that lies behind the text still covers the header and footer.
+        // The copy must match the page size the picture draws in so the header
+        // and footer words land where they appear.
+        probe.style.width = `${(to - from) * flow.width}px`;
+        probe.style.height = `${flow.height}px`;
+        // Draw the headers and footers first. Even a picture behind the body text
+        // can cover a header or footer.
         let papers = "";
         const onPage: Picture[][][] = [];
+        const wordsOnPage: PageWord[][] = [];
         for (let page = from; page < to; page += 1) {
-          // A section with a title page has its own header and footer for
-          // the first page. It has none there when it names none.
+          // A title page with no header or footer of its own leaves that space blank.
           const kind =
             flow.section.titlePage && flow.first && page === 0
               ? "first"
@@ -1611,29 +1607,81 @@ export async function docxToPageImages(
             `;position:absolute;top:0;left:${(page - from) * flow.width}px;` +
             `height:${flow.height}px;min-height:0;background:none`;
           const onPaper: Picture[] = [];
-          const add = (name: string) => {
+          const add = async (name: string) => {
             const end = ends.get(flow.section.parts[name + kind] + setup);
             if (!end) return;
-            sheet.appendChild(end.cloneNode(true));
             const from = end.parentElement!.getBoundingClientRect();
             onPaper.push(
               ...findPictures(end, from.left, from.top, Infinity, paper),
             );
+            const copy = end.cloneNode(true) as Element;
+            // The page draws a blank where each picture is. Do the same here so
+            // a logo in a header does not move the words next to it.
+            const blanked = Array.from(copy.querySelectorAll('[src^="data:"]'));
+            blanked.forEach((node) => node.setAttribute("src", NO_PICTURE));
+            sheet.appendChild(copy);
+            // Wait for the blank image to decode so the copy is measured with the
+            // logo already shrunk and not at its old size.
+            await Promise.all(
+              blanked.map((node) =>
+                node instanceof doc.defaultView!.HTMLImageElement
+                  ? node.decode().catch(() => {})
+                  : null,
+              ),
+            );
+            return copy;
           };
-          add("h");
+          const header = await add("h");
           sheet.appendChild(doc.createElement("div")).style.flex = "1";
-          add("f");
+          const footer = await add("f");
           onPage.push([
             onPaper,
             pictures.filter((picture) => picture.page === page),
           ]);
-          papers += pageText(sheet)
-            .replaceAll(
-              PAGE,
-              formatNumber(flow.number + page, flow.section.format),
-            )
-            .replaceAll(TOTAL, String(pageCount));
+          const numbers = (text: string) =>
+            text
+              .replaceAll(
+                PAGE,
+                formatNumber(flow.number + page, flow.section.format),
+              )
+              .replaceAll(TOTAL, String(pageCount));
+          papers += numbers(pageText(sheet));
+          // A page number can be wider than its stand in and move the words
+          // beside it. So measure the words in this copy with the number in.
+          const marks = doc.createTreeWalker(sheet, NodeFilter.SHOW_TEXT);
+          for (let mark = marks.nextNode(); mark; mark = marks.nextNode()) {
+            (mark as Text).data = numbers((mark as Text).data);
+          }
+          probe.appendChild(sheet);
+          const box = sheet.getBoundingClientRect();
+          // Keep a header or footer word only when its box still touches the
+          // page. A word fully off the side or below the page is not drawn so it
+          // must not be searchable. A section with no page width set draws
+          // narrower than the page so the right edge uses the drawn width.
+          const onSheet = (word: PageWord) =>
+            word[1] < Math.min(box.width, flow.width) * scale &&
+            word[1] + word[3] > 0 &&
+            word[2] < flow.height * scale &&
+            word[2] + word[4] > 0;
+          const written = (part?: Element) =>
+            part
+              ? (
+                  findWords(part, box.left, box.top, Infinity, scale, 1)[0] ??
+                  []
+                ).filter(onSheet)
+              : [];
+          // Keep the words in reading order so a phrase cannot run from the
+          // footer into the first line of the page.
+          wordsOnPage.push([
+            ...written(header),
+            ...(words[page] ?? []),
+            ...written(footer),
+          ]);
         }
+        // A list number in a header counts up over the pages of a batch just as
+        // it does in the picture. So the copies stay side by side while they
+        // are measured and are cleared once the batch is done.
+        probe.replaceChildren();
         const columns = flow.body.cloneNode(false) as HTMLElement;
         columns.style.left = `${text.x - from * big.width}px`;
         const layers = await Promise.all(
@@ -1642,7 +1690,7 @@ export async function docxToPageImages(
             `<div class="docx" style="height:0;overflow:hidden">${numbered}</div>` +
               serializer
                 .serializeToString(columns)
-                // A function so a "$" in the text is not read as a replacement.
+                // Use a function so dollar signs in the document keep their meaning as text.
                 .replace(/<\/div>$/, () => content + "</div>"),
           ].map(async (layer, index) => {
             const width = ((to - from) * flow.width) / zooms[index];
@@ -1670,7 +1718,6 @@ export async function docxToPageImages(
               .flat()
               .map((picture) => picture.image.decode().catch(() => {})),
           );
-          const scale = pageWidth / flow.width;
           const canvas = document.createElement("canvas");
           const small = document.createElement("canvas");
           canvas.width = pageWidth;
@@ -1699,6 +1746,11 @@ export async function docxToPageImages(
             const picture = toJpeg(canvas);
             if (!picture) break drawing;
             images.push(picture);
+            texts.push({
+              width: canvas.width,
+              height: canvas.height,
+              words: wordsOnPage[page - from],
+            });
             if (images.length === 1) {
               small.width = previewWidth;
               small.height = Math.round(
@@ -1710,7 +1762,7 @@ export async function docxToPageImages(
               preview = toJpeg(small);
             }
           } finally {
-            // Free the canvas memory also when drawing fails. iPads run out.
+            // Release both canvases after each page to save memory on iPads.
             canvas.width = small.width = 0;
           }
         }
@@ -1721,7 +1773,7 @@ export async function docxToPageImages(
         .map((p) => `<p class="${p.getAttribute("class")}"></p>`)
         .join("");
     }
-    return { images, preview, pageCount, incomplete };
+    return { images, texts, preview, pageCount, incomplete };
   } finally {
     frame.remove();
   }

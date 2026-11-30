@@ -1,8 +1,7 @@
 import type { RequestMessage } from "../client/api";
 import { loadFileImages } from "./file-store";
 
-// Puts the file pictures on the messages of an export. Only call it with a
-// copy. The messages in the store must stay without pictures.
+// Pass a copy of the messages. This adds page pictures to the export in place.
 export async function addFilePicturesToExport(
   messages: RequestMessage[],
 ): Promise<void> {

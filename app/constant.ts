@@ -144,8 +144,7 @@ export enum SearchSpeed {
   Slow = "slow",
 }
 
-// How many pictures the user can attach to one message. Pictures the app
-// finds inside a document are counted on their own and do not use this.
+// Pages from Word files and PDFs do not count toward this picture limit.
 export const MAX_ATTACHED_IMAGES = 10;
 
 export const CHAT_PAGE_SIZE = 15;

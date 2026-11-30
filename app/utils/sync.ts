@@ -131,8 +131,7 @@ export function getLocalAppState() {
 }
 
 export async function exportLocalAppState() {
-  // The backup must hold the file pictures too. They are saved in IndexedDB
-  // and would be lost when the data is cleared. They go on a copy of the state.
+  // Add the saved pictures to a copy of the chat for the backup.
   const state = JSON.parse(JSON.stringify(getLocalAppState())) as AppState;
   // This also runs after a crash. Then the saved state can be broken.
   const arrayOrEmpty = <T>(value: T[] | undefined): T[] =>

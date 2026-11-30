@@ -190,7 +190,7 @@ export function isMacOS(): boolean {
   return false;
 }
 
-// In their own file so the request size check can use them without React.
+// The request size check uses these helpers without loading React.
 export {
   getMessageTextContent,
   getMessageImages,

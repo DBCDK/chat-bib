@@ -2,16 +2,12 @@ import type { RequestMessage } from "../client/api";
 import { imageCost, textTokens } from "./message-content";
 
 const GEMMA_CONTEXT_TOKENS = 32768;
-// Room kept free for the answer and its thinking. The answer can be longer
-// than this when the request is small.
+// Leave room for the model to think and answer. Shorter requests leave more room.
 const GEMMA_REPLY_RESERVE = 4096;
 const GEMMA_GATEWAY_RESERVE = 256;
 const GEMMA_INPUT_TOKEN_BUDGET =
   GEMMA_CONTEXT_TOKENS - GEMMA_REPLY_RESERVE - GEMMA_GATEWAY_RESERVE;
 
-// Rough token count for a whole request. Text is estimated and each picture is
-// added at its own cost. The estimate runs a little high on real text so the
-// check stops before the model reaches its real limit.
 function requestTokens(messages: Pick<RequestMessage, "content">[]): number {
   let tokens = 0;
   for (const message of messages) {
@@ -28,9 +24,8 @@ function requestTokens(messages: Pick<RequestMessage, "content">[]): number {
   return tokens;
 }
 
-// Tells if a request fits the model context. The client asks this about the
-// final messages. By then file text is folded in and system prompts are
-// merged.
+// Check the final messages, after adding the file text and joining the system
+// prompts.
 export function gemmaRequestFits(
   messages: Pick<RequestMessage, "content">[],
 ): boolean {

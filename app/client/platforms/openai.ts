@@ -69,8 +69,7 @@ function mergeSystemPrompts(messages: RequestPayload["messages"]) {
   )
     ? contents.join("\n\n")
     : contents.flatMap<MultimodalContent>((content, index) => {
-        // A system prompt with an attached file is a list of text and
-        // pictures. Keep them all.
+        // Keep pictures from attached files when combining prompts.
         const parts: MultimodalContent[] =
           typeof content === "string"
             ? [{ type: "text", text: content }]
@@ -187,9 +186,8 @@ export class ChatGPTApi implements LLMApi {
     options.onController?.(controller);
 
     try {
-      // Gemma has a fixed context. Stop a request that would not fit before it
-      // is sent, so a large attachment gets a clear message instead of a
-      // silent empty answer.
+      // Report an oversized request here so the user knows why Gemma cannot
+      // answer.
       if (
         env.APP === "skolegpt" &&
         model === "google/gemma-4-26B-A4B-it" &&

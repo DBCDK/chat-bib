@@ -10,6 +10,7 @@ import React, {
   useEffect,
   useMemo,
   useCallback,
+  startTransition,
   Fragment,
   RefObject,
 } from "react";
@@ -91,8 +92,10 @@ import {
 import {
   loadFileBlob,
   loadFileImages,
+  loadFileTexts,
   deleteFileBlob,
 } from "../utils/file-store";
+import type { PageText } from "../utils/docx-pages";
 
 import dynamic from "next/dynamic";
 
@@ -753,7 +756,8 @@ function pageCoverageWarnings(
   files: FileAttachment[],
   coverage: AttachmentCoverage,
 ): string[] {
-  // One entry per file so the positions match. No warning gives "".
+  // Leave an empty entry for files without a warning so each warning stays with
+  // its file.
   return files.map((file, index) => {
     if (!file.pageCount) return "";
     const pages = coverage.files[index]?.images ?? 0;
@@ -788,6 +792,32 @@ function ErrorInfo(props: { info: string }) {
     </>
   );
 }
+
+// The text over each Word page lets the browser find words in the picture. Reuse
+// it while a chat reply is coming in.
+const PageWords = React.memo(function PageWords(props: { text: PageText }) {
+  const { width, height, words } = props.text;
+  return (
+    <svg viewBox={`0 0 ${width} ${height}`}>
+      {/* Use one text element so Find can match a whole phrase. */}
+      <text>
+        {words.flatMap(([word, left, top, wide, high, rest], order) => [
+          rest ? null : " ",
+          <tspan
+            key={order}
+            x={left}
+            y={top + high * 0.8}
+            fontSize={high * 0.88}
+            textLength={wide}
+            lengthAdjust="spacingAndGlyphs"
+          >
+            {word}
+          </tspan>,
+        ])}
+      </text>
+    </svg>
+  );
+});
 
 function _Chat() {
   type RenderMessage = ChatMessage & { preview?: boolean };
@@ -914,8 +944,8 @@ function _Chat() {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      // In development React runs this cleanup and then mounts again. Wait a
-      // moment and only delete the draft's files if the chat is really closed.
+      // In development React can reopen the chat right after cleanup. Give it a
+      // chance to do that before deleting draft files.
       queueMicrotask(() => {
         if (mounted.current) return;
         for (const file of attachmentsRef.current.files) {
@@ -935,8 +965,8 @@ function _Chat() {
       return;
     }
     if (env.APP !== "skolegpt" || uploading) return;
-    // Count again when a file or picture is added or removed. That changes how
-    // many pages fit. An old count must not be shown for a newer draft.
+    // Adding or removing one attachment can change how many pages fit from
+    // another.
     const coverage = getAttachmentCoverage(
       attachments.files,
       attachments.images.map(imageTokensFromUrl),
@@ -946,8 +976,8 @@ function _Chat() {
       messages: pageCoverageWarnings(attachments.files, coverage),
     });
   }, [attachments, uploading]);
-  // One warning per attached file and "" for none. Not shown while a file is
-  // being read or for a draft that has changed since they were counted.
+  // Show warnings only when they match the current draft and its files have
+  // finished loading.
   const fileWarnings =
     (!uploading &&
       attachmentNotice?.source === attachments &&
@@ -956,23 +986,23 @@ function _Chat() {
   const [isDragging, setIsDragging] = useState(false);
   const [viewerAttachment, setViewerAttachment] =
     useState<FileAttachment | null>(null);
-  // The link the viewer shows for the open file and whether that file is a
-  // PDF. Both are set together. So the sandbox setting of one file is never
-  // used with the link of another.
+  // Keep the URL and file type together so the viewer uses the right sandbox
+  // setting.
   const [viewer, setViewer] = useState({ url: "", isPdf: false });
-  // The saved page pictures of the open Word file. undefined while they are
-  // being read.
+  // An empty list means the pages are missing. An undefined list means they are
+  // still loading.
   const [viewerPages, setViewerPages] = useState<string[]>();
+  const [viewerTexts, setViewerTexts] = useState<PageText[]>([]);
   useEffect(() => {
     setViewer({ url: "", isPdf: false });
     setViewerPages(undefined);
+    setViewerTexts([]);
     if (!viewerAttachment) return;
     const { url, id, mime } = viewerAttachment;
-    // A browser cannot show a Word file. So the viewer shows the pictures of
-    // its pages that were made for the model.
+    // The Word preview uses the same pictures we made for the model.
     if (mime === DOCX_MIME) {
-      // A chat restored from a backup carries the pages with it. A fresh
-      // upload keeps them in IndexedDB. Use whichever is there.
+      // Backups contain page pictures but no search text. New uploads keep both
+      // in IndexedDB.
       if (viewerAttachment.images?.length) {
         setViewerPages(viewerAttachment.images);
         return;
@@ -983,6 +1013,12 @@ function _Chat() {
         .then((images) => {
           if (!cancelled) setViewerPages(images ?? []);
         });
+      if (id) {
+        loadFileTexts(id).then((texts) => {
+          // Let the page pictures appear without waiting for the search text.
+          if (!cancelled) startTransition(() => setViewerTexts(texts ?? []));
+        });
+      }
       return () => {
         cancelled = true;
       };
@@ -1004,11 +1040,8 @@ function _Chat() {
     load
       .then((blob) => {
         if (cancelled || !blob) return;
-        // Besides PDF and Word the app only takes text files. So anything
-        // that is not a PDF is shown as plain text. A csv file with its own
-        // type would be downloaded and the sandbox blocks that. An imported
-        // assistant can label an html file as a PDF. It is then served as a
-        // PDF and cannot run as a web page.
+        // Set the type ourselves so an imported file cannot open as HTML. Plain
+        // text also lets the viewer show CSV files.
         const isPdf = mime === "application/pdf";
         const type = isPdf ? "application/pdf" : "text/plain;charset=utf-8";
         objectUrl = URL.createObjectURL(blob.slice(0, blob.size, type));
@@ -1152,8 +1185,7 @@ function _Chat() {
       attachFiles.length === 0
     )
       return;
-    // A file that is still being read would miss this message and be sent
-    // with the next one. So the pupil has to wait for it.
+    // Wait for the files so they go with this message.
     if (reading.current > 0) {
       showToast("Vent til filen er læst ind, og send så igen.");
       return;
@@ -1371,7 +1403,7 @@ function _Chat() {
     const textContent = getMessageTextContent(userMessage);
     const images = getMessageImages(userMessage);
     const imageNames = getMessageImageNames(userMessage);
-    // Without the files the model answers about a document it never got.
+    // Include the original attachments when sending the question again.
     chatStore
       .onUserInput(
         textContent,
@@ -1599,7 +1631,7 @@ function _Chat() {
     processFiles(files);
   }
 
-  // A batch waits for the one before it so both cannot take the same room.
+  // Finish one upload before checking how much room the next one has.
   async function processFiles(files: File[]) {
     const isCurrent = () => {
       const current = useChatStore.getState().currentSession();
@@ -1610,8 +1642,7 @@ function _Chat() {
       );
     };
     if (files.length === 0 || !isCurrent()) return;
-    // A chat with several models only sends pictures. Leave documents out
-    // here. Otherwise they would look attached and then be lost on send.
+    // Chats with several models can only send pictures.
     let incoming = files;
     if (useChatStore.getState().currentSession().multiLlmChildren?.length) {
       incoming = files.filter(isImageFile);
@@ -1632,14 +1663,15 @@ function _Chat() {
       let skippedImages = 0;
       let skippedFiles = false;
       let fullDraft: typeof attachments | undefined;
-      // Read pictures first so only successful uploads take room from the files.
+      // Read pictures first so a failed upload still leaves room for document
+      // pages.
       for (const file of [
         ...incoming.filter(isImageFile),
         ...incoming.filter((file) => !isImageFile(file)),
       ]) {
         if (!isCurrent()) return;
         let unattached: FileAttachment | undefined;
-        // One file that cannot be read must not stop the others.
+        // If one file fails, keep reading the others.
         try {
           if (isImageFile(file)) {
             if (attachmentsRef.current.images.length >= MAX_ATTACHED_IMAGES) {
@@ -1700,8 +1732,7 @@ function _Chat() {
         } catch (e: any) {
           problems.push(e?.message || "Kunne ikke vedhæfte filen.");
         } finally {
-          // The file was saved before it was checked. If it did not get into
-          // the draft then delete the saved file and its pictures again.
+          // Remove the saved copy if the file never made it into the draft.
           if (unattached?.id) void deleteFileBlob(unattached.id);
         }
       }
@@ -2188,8 +2219,7 @@ function _Chat() {
                                   getMessageTextContent(message),
                                   10,
                                 );
-                                // Only the text is edited. The pictures and
-                                // files on the message stay as they are.
+                                // Keep attachments when editing the message text.
                                 const rest = Array.isArray(message.content)
                                   ? message.content.filter(
                                       (part) => part.type !== "text",
@@ -2691,14 +2721,17 @@ function _Chat() {
           >
             <div className={styles["attachment-viewer"]}>
               {viewerAttachment.mime === DOCX_MIME ? (
-                // The pages of a Word file as they were drawn for the model.
-                // Nothing is shown while they are being read.
                 viewerPages?.length === 0 ? (
                   <p>Filen kan ikke længere vises.</p>
                 ) : (
                   <div className={styles["attachment-viewer-pages"]}>
                     {viewerPages?.map((page, index) => (
-                      <img key={index} src={page} alt={`Side ${index + 1}`} />
+                      <div key={index}>
+                        <img src={page} alt={`Side ${index + 1}`} />
+                        {viewerTexts[index] && (
+                          <PageWords text={viewerTexts[index]} />
+                        )}
+                      </div>
                     ))}
                     {viewerPages &&
                       viewerPages.length <
@@ -2719,8 +2752,7 @@ function _Chat() {
                   className={styles["attachment-viewer-frame"]}
                   src={viewer.url}
                   title={viewerAttachment.name}
-                  // An attached web page must not run code on our page. A PDF
-                  // is not sandboxed because Chrome cannot show one that way.
+                  // Chrome needs the sandbox off to show PDFs in this frame.
                   sandbox={viewer.isPdf ? undefined : ""}
                 />
               )}

@@ -23,19 +23,14 @@ export interface FileAttachment {
   url?: string;
   text?: string;
   preview?: string;
-  // The pages of a PDF or Word file as one picture per page. A new upload
-  // keeps them out of the chat. They are put on the copy sent to the model or
-  // a backup. See withFilePictures.
+  // Page pictures are added to requests and backups when needed.
   images?: string[];
-  // How many page pictures the file has. This number is saved with the chat.
-  // The attach button uses it to tell if there is room for one more file.
+  // The chat keeps this count so we can check how many pages fit before loading
+  // the pictures.
   imageCount?: number;
-  // What each picture costs in Gemma tokens. Saved with the chat so the
-  // pictures do not have to be loaded just to count them.
+  // Keep the token cost of each picture with the chat.
   imageTokens?: number[];
-  // How many pages the PDF or Word file has. A file with this field is sent
-  // as page pictures and has no text. Older PDFs hold text and do not have
-  // this field.
+  // Total pages in the document. Older PDFs stored as text have no page count.
   pageCount?: number;
   warning?: string;
 }
@@ -48,7 +43,7 @@ export interface MultimodalContent {
     // the image's file name, kept for the screen (hover text + preview title).
     // removed before we send the request to the model in getMessageContentForApi.
     name?: string;
-    // Gemma image cost. Removed before the request is sent to the model.
+    // Used to count tokens before sending the picture.
     tokens?: number;
   };
   file?: FileAttachment;
