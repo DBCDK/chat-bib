@@ -68,7 +68,7 @@ import {
 } from "@hello-pangea/dnd";
 import { getMessageTextContent } from "../utils";
 import { InputRange } from "./input-range";
-import { MaskUpload } from "./mask-upload";
+import { hasUploadedFiles, MaskUpload, UploadPromptLabel } from "./mask-upload";
 import { env } from "../utils/appsettings";
 
 // drag and drop helper function
@@ -173,10 +173,7 @@ function SystemPromptField(props: {
     }
   };
 
-  // same check as getRequestContextPrompts, so the label shows only when the
-  // files are actually sent
-  const hasFiles =
-    !!env.MASK_GUIDED_EDITOR && (props.mask.files?.length ?? 0) > 0;
+  const hasFiles = hasUploadedFiles(props.mask);
 
   return (
     <div className={chatStyle["context-prompt"]} style={{ marginBottom: 4 }}>
@@ -220,13 +217,7 @@ function SystemPromptField(props: {
             }
             className={styles["system-prompt-eye"]}
           />
-          {/* sent after the system prompt when there are uploaded files (see
-              getRequestContextPrompts), so it is shown as a label in the field */}
-          {hasFiles && (
-            <div className={styles["system-prompt-upload"]}>
-              {Locale.Mask.Config.UploadPrompt}
-            </div>
-          )}
+          {hasFiles && <UploadPromptLabel />}
         </div>
       </div>
     </div>

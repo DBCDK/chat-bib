@@ -1,7 +1,9 @@
-// The upload field in the SkoleGPT edit assistant window: click or drop
-// files, a warning against personal data, and the list of the assistant's
-// files. The same files as the attach button in the chat (images, pdf and
-// text files), saved on mask.files.
+// Upload of material to an assistant in "Byg din egen assistent" (SkoleGPT).
+// Images, pdf and text files can be clicked or dropped in, like the attach
+// button in the chat, and are saved on mask.files. In the chat, the text of
+// pdf and text files is sent with the system prompt, after the line shown by
+// UploadPromptLabel (getRequestContextPrompts), and the images go with the
+// newest user message (withUploadedImages), both in app/store/chat.ts.
 import { useState } from "react";
 import styles from "./mask-upload.module.scss";
 import chatStyle from "./chat.module.scss";
@@ -18,6 +20,7 @@ import {
   FILE_ACCEPT,
 } from "../utils/attachment";
 import { compressImage } from "../utils/chat";
+import { env } from "../utils/appsettings";
 import Locale from "../locales";
 import { Updater } from "../typing";
 
@@ -26,25 +29,97 @@ const UPLOAD_ACCEPT =
   "image/png, image/jpeg, image/webp, image/heic, image/heif," + FILE_ACCEPT;
 // at most this many images, as in a chat message
 const MAX_IMAGES = 3;
+// images are made this small, as in the chat
+const IMAGE_MAX_BYTES = 256 * 1024;
 
-// Images are made small (like in the chat) and kept as a picture on the
-// assistant. Pdf and text files are saved and their text read out once
-// (fileToAttachment).
+// Images are kept as a small picture; pdf and text files are saved and their
+// text is read out once (fileToAttachment).
 async function toAttachment(file: File): Promise<FileAttachment> {
   if (isImageFile(file)) {
-    const url = await compressImage(file, 256 * 1024);
+    const url = await compressImage(file, IMAGE_MAX_BYTES);
     return { name: file.name, mime: file.type, url, preview: url };
   }
   return fileToAttachment(file);
 }
 
+function isImage(file: FileAttachment) {
+  return file.mime.startsWith("image/");
+}
+
 // Short label for an uploaded file, e.g. "PDF" or "TXT" (same as in the chat).
-function fileTypeLabel(file: { mime: string; name: string }): string {
+function fileTypeLabel(file: FileAttachment): string {
   if (file.mime === "application/pdf") return "PDF";
   const ext = (file.name.split(".").pop() || "").toUpperCase();
   return ext.slice(0, 4) || "FIL";
 }
 
+// Same check as getRequestContextPrompts, so the label shows only when the
+// files are actually sent.
+export function hasUploadedFiles(mask: Mask) {
+  return !!env.MASK_GUIDED_EDITOR && (mask.files?.length ?? 0) > 0;
+}
+
+// "Svar ud fra det uploadede materiale": sent after the system prompt when
+// there are uploaded files, so it is shown as a label in the system prompt
+// field.
+export function UploadPromptLabel() {
+  return (
+    <div className={styles["system-prompt-upload"]}>
+      {Locale.Mask.Config.UploadPrompt}
+    </div>
+  );
+}
+
+// The uploaded files as small cards, with a remove button.
+function FileList(props: {
+  files: FileAttachment[];
+  readonly?: boolean;
+  onRemove: (index: number) => void;
+}) {
+  return (
+    <div className={chatStyle["attach-list"]}>
+      {props.files.map((file, index) => (
+        <div className={chatStyle["attach-item"]} key={file.id ?? index}>
+          <div
+            className={chatStyle["attach-item-file"]}
+            style={{ cursor: "default" }}
+            title={file.name}
+          >
+            {file.preview ? (
+              <>
+                <img
+                  className={chatStyle["attach-item-file-preview"]}
+                  src={file.preview}
+                  alt=""
+                />
+                <span className={chatStyle["attach-item-file-badge"]}>
+                  {fileTypeLabel(file)}
+                </span>
+              </>
+            ) : (
+              <span className={chatStyle["attach-item-file-label"]}>
+                {fileTypeLabel(file)}
+              </span>
+            )}
+          </div>
+          {!props.readonly && (
+            <button
+              type="button"
+              className={chatStyle["attach-remove"]}
+              title="Fjern"
+              onClick={() => props.onRemove(index)}
+            >
+              <PlusIcon />
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// The upload field and the list of the assistant's files. A fragment, so the
+// parts sit directly in the field like the other fields.
 export function MaskUpload(props: {
   mask: Mask;
   updateMask: Updater<Mask>;
@@ -57,14 +132,16 @@ export function MaskUpload(props: {
     if (props.readonly || picked.length === 0) return;
     setUploading(true);
     try {
-      let images = files.filter((file) => file.mime.startsWith("image/"));
+      let imageCount = files.filter(isImage).length;
       for (const file of picked) {
-        if (isImageFile(file) && images.length >= MAX_IMAGES) {
-          showToast(`Du kan højst uploade ${MAX_IMAGES} billeder.`);
-          continue;
+        if (isImageFile(file)) {
+          if (imageCount >= MAX_IMAGES) {
+            showToast(`Du kan højst uploade ${MAX_IMAGES} billeder.`);
+            continue;
+          }
+          imageCount += 1;
         }
         const attachment = await toAttachment(file);
-        if (isImageFile(file)) images = [...images, attachment];
         props.updateMask((mask) => {
           mask.files = [...(mask.files ?? []), attachment];
         });
@@ -86,10 +163,16 @@ export function MaskUpload(props: {
     fileInput.click();
   }
 
-  // a fragment, so the parts sit directly in the field like the other fields
+  // the saved file is kept (no deleteFileBlob): chats started from this
+  // assistant may still use it
+  function removeFile(index: number) {
+    props.updateMask((mask) => {
+      mask.files = (mask.files ?? []).filter((_, i) => i !== index);
+    });
+  }
+
   return (
     <>
-      {/* like the attach button in the chat: click or drop files here */}
       <button
         type="button"
         className={styles["upload-field"]}
@@ -116,52 +199,11 @@ export function MaskUpload(props: {
         </span>
       </button>
       {files.length > 0 && (
-        <div className={chatStyle["attach-list"]}>
-          {files.map((file, index) => (
-            <div className={chatStyle["attach-item"]} key={file.id ?? index}>
-              <div
-                className={chatStyle["attach-item-file"]}
-                style={{ cursor: "default" }}
-                title={file.name}
-              >
-                {file.preview ? (
-                  <>
-                    <img
-                      className={chatStyle["attach-item-file-preview"]}
-                      src={file.preview}
-                      alt=""
-                    />
-                    <span className={chatStyle["attach-item-file-badge"]}>
-                      {fileTypeLabel(file)}
-                    </span>
-                  </>
-                ) : (
-                  <span className={chatStyle["attach-item-file-label"]}>
-                    {fileTypeLabel(file)}
-                  </span>
-                )}
-              </div>
-              {!props.readonly && (
-                <button
-                  type="button"
-                  className={chatStyle["attach-remove"]}
-                  title="Fjern"
-                  // the saved file is kept (no deleteFileBlob): chats
-                  // started from this assistant may still use it
-                  onClick={() =>
-                    props.updateMask((mask) => {
-                      mask.files = (mask.files ?? []).filter(
-                        (_, i) => i !== index,
-                      );
-                    })
-                  }
-                >
-                  <PlusIcon />
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
+        <FileList
+          files={files}
+          readonly={props.readonly}
+          onRemove={removeFile}
+        />
       )}
     </>
   );

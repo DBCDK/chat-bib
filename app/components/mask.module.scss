@@ -12,23 +12,6 @@
   }
 }
 
-// linjen der sendes med systemprompten, når der er uploadet filer, vist som
-// en label nederst inde i feltet
-.system-prompt-upload {
-  position: absolute;
-  left: 10px;
-  bottom: 10px;
-  max-width: calc(100% - 20px);
-  padding: 6px 10px;
-  box-sizing: border-box;
-  border-radius: 6px;
-  background-color: var(--gray);
-  color: var(--black);
-  font-size: 14px;
-  font-weight: 600;
-  pointer-events: none;
-}
-
 .guided-modal {
   --modal-title-font-size: 24px;
   --modal-title-font-weight: var(--chat-item-title-weight);

@@ -155,6 +155,34 @@ function getRequestContextPrompts(session: ChatSession) {
   return [systemPrompt, ...(hasSystemPrompt ? rest : prompts)];
 }
 
+// Images uploaded in the edit assistant window. The models only look at
+// images in a user message, not in the system prompt, so they go with the
+// newest user message of each request, like an image attached in the chat.
+// The saved chat is not changed, so they are not shown in the user's bubble.
+function withUploadedImages(
+  session: ChatSession,
+  messages: ChatMessage[],
+): ChatMessage[] {
+  const files = env.MASK_GUIDED_EDITOR ? session.mask.files ?? [] : [];
+  const images: MultimodalContent[] = files
+    .filter((file) => file.mime.startsWith("image/") && file.url)
+    .map((file) => ({ type: "image_url", image_url: { url: file.url! } }));
+  if (images.length === 0) return messages;
+
+  let index = messages.length - 1;
+  while (index >= 0 && messages[index].role !== MessageRole.User) index -= 1;
+  if (index < 0) return messages;
+
+  const message = messages[index];
+  const content: MultimodalContent[] =
+    typeof message.content === "string"
+      ? [{ type: "text", text: message.content }]
+      : message.content;
+  const withImages = [...messages];
+  withImages[index] = { ...message, content: [...content, ...images] };
+  return withImages;
+}
+
 function createEmptySession(): ChatSession {
   return {
     id: nanoid(),
@@ -489,7 +517,10 @@ export const useChatStore = createPersistStore(
         });
 
         const recentMessages = get()._getMessagesWithMemoryFor(target);
-        const sendMessages = recentMessages.concat(userMessage);
+        const sendMessages = withUploadedImages(
+          target,
+          recentMessages.concat(userMessage),
+        );
         const messageIndex = target.messages.length + 1;
 
         // save messages into child
@@ -785,7 +816,10 @@ export const useChatStore = createPersistStore(
 
         // get recent messages
         const recentMessages = get().getMessagesWithMemory();
-        const sendMessages = recentMessages.concat(userMessage);
+        const sendMessages = withUploadedImages(
+          session,
+          recentMessages.concat(userMessage),
+        );
 
         // save user's and bot's message
         get().updateCurrentSession((session) => {
