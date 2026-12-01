@@ -1,0 +1,65 @@
+// upload-feltet i "Byg din egen assistent", se mask-upload.tsx
+
+// upload-feltet: plus i midten og en hjælpetekst under
+.upload-field {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 20px 10px;
+  box-sizing: border-box;
+  border: 1px dashed var(--primary);
+  border-radius: var(--guided-field-radius);
+  background: var(--white);
+  color: var(--black);
+  font-family: inherit;
+  font-size: 14px;
+  cursor: pointer;
+
+  &:hover:not(:disabled) .upload-plus {
+    opacity: 1;
+  }
+
+  &:disabled {
+    cursor: default;
+  }
+}
+
+.upload-plus {
+  width: 40px;
+  height: 40px;
+  padding: 7px;
+  box-sizing: border-box;
+  border: 1px dashed var(--primary);
+  border-radius: 10px;
+  opacity: 0.5;
+}
+
+.upload-hint {
+  font-size: 15px;
+  font-weight: 500;
+  text-align: center;
+}
+
+// advarsel i upload-feltet, under hjælpeteksten: ingen personoplysninger i
+// filerne
+.upload-warning {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background-color: var(--warning-bg, #f9f6de); // Gul-100
+  color: var(--black);
+  font-size: 13px;
+  line-height: 1.4;
+
+  svg {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    color: var(--warning-color, #ffcd00); // Gul-500, trekantens fyld
+  }
+}
