@@ -82,6 +82,9 @@ const skolegpt: RuntimeEnv = {
   // placeholders, the advanced settings as a fold-out section instead of a
   // checkbox, and a check mark on the save button
   MASK_GUIDED_EDITOR: "true",
+  // light/dark mode is chosen on the Settings page, for the whole app,
+  // instead of with a button at the top of the chat
+  THEME_IN_SETTINGS: "true",
 };
 const chatdbc: RuntimeEnv = {
   APP: "chatdbc",

@@ -58,6 +58,7 @@ import { useNavigate } from "react-router-dom";
 import { Avatar, AvatarPicker } from "./emoji";
 import { getClientConfig } from "../config/client";
 import { nanoid } from "nanoid";
+import { env } from "../utils/appsettings";
 
 function EditPromptModal(props: { id: string; onClose: () => void }) {
   const promptStore = usePromptStore();
@@ -559,6 +560,28 @@ export function Settings() {
         </List>
 
         */}
+        {/* SkoleGPT: light/dark mode for the whole app, instead of the button
+            at the top of the chat */}
+        {env.THEME_IN_SETTINGS && (
+          <List>
+            <ListItem title={Locale.Settings.Theme}>
+              <Select
+                value={config.theme}
+                onChange={(e) => {
+                  updateConfig(
+                    (config) => (config.theme = e.target.value as any as Theme),
+                  );
+                }}
+              >
+                {Object.values(Theme).map((v) => (
+                  <option value={v} key={v}>
+                    {Locale.Chat.InputActions.Theme[v]}
+                  </option>
+                ))}
+              </Select>
+            </ListItem>
+          </List>
+        )}
         <List>
           <ListItem
             title={Locale.Settings.Prompt.Disable.Title}

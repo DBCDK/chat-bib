@@ -1533,21 +1533,24 @@ function _Chat() {
           </div>
         )}
         <div className={styles.topbarButtonContainer}>
-          <ChatAction
-            onClick={nextTheme}
-            //  text={Locale.Chat.InputActions.Theme[theme]}
-            icon={
-              <>
-                {theme === Theme.Auto ? (
-                  <AutoIcon />
-                ) : theme === Theme.Light ? (
-                  <LightIcon />
-                ) : theme === Theme.Dark ? (
-                  <DarkIcon />
-                ) : null}
-              </>
-            }
-          />
+          {/* SkoleGPT chooses the theme on the Settings page instead */}
+          {!env.THEME_IN_SETTINGS && (
+            <ChatAction
+              onClick={nextTheme}
+              //  text={Locale.Chat.InputActions.Theme[theme]}
+              icon={
+                <>
+                  {theme === Theme.Auto ? (
+                    <AutoIcon />
+                  ) : theme === Theme.Light ? (
+                    <LightIcon />
+                  ) : theme === Theme.Dark ? (
+                    <DarkIcon />
+                  ) : null}
+                </>
+              }
+            />
+          )}
           {env.ENABLE_TTSASR && (
             <IconButton
               className={styles.ttsToggleButton}
@@ -1612,10 +1615,32 @@ function _Chat() {
         </div>
 
         {!isMobileScreen && (
-          <div className={`window-header-title ${styles["chat-body-title"]}`}>
+          <div
+            className={`window-header-title ${styles["chat-body-title"]} ${
+              env.SHOW_MASK_NAME_IN_HEADER ? "chat-header-with-avatar" : ""
+            }`}
+          >
+            {env.SHOW_MASK_NAME_IN_HEADER && (
+              <div className="chat-header-avatar">
+                <MaskAvatar
+                  avatar={session.mask.avatar}
+                  model={session.mask.modelConfig.model}
+                />
+              </div>
+            )}
+            {/* the assistant's name can't be clicked; the chat's name opens
+                the editing */}
             <div
-              className={`window-header-main-title ${styles["chat-body-main-title"]}`}
-              onClickCapture={() => setIsEditingMessage(true)}
+              className={`window-header-main-title ${
+                env.SHOW_MASK_NAME_IN_HEADER
+                  ? ""
+                  : styles["chat-body-main-title"]
+              }`}
+              onClickCapture={
+                env.SHOW_MASK_NAME_IN_HEADER
+                  ? undefined
+                  : () => setIsEditingMessage(true)
+              }
             >
               {env.SHOW_MASK_NAME_IN_HEADER
                 ? session.mask.name
