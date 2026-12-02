@@ -199,7 +199,6 @@ export {
   getMessageContentForApi,
   foldContentsForApi,
   withoutPageFiles,
-  isAttachmentBudgetFull,
   MATERIAL_TOKEN_BUDGET,
 } from "./utils/message-content";
 

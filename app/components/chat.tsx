@@ -1,8 +1,4 @@
-import {
-  getAttachmentCoverage,
-  type AttachmentCoverage,
-} from "../utils/message-content";
-import { imageTokensFromUrl } from "../utils/gemma-image-tokens";
+import { attachmentsFit } from "../utils/message-content";
 import { useDebouncedCallback } from "use-debounce";
 import React, {
   useState,
@@ -79,7 +75,6 @@ import {
   getMessageFiles,
   isVisionModel,
   trackMatomoEvent,
-  isAttachmentBudgetFull,
 } from "../utils";
 
 import { compressImage } from "@/app/utils/chat";
@@ -88,6 +83,8 @@ import {
   isImageFile,
   FILE_ACCEPT,
   DOCX_MIME,
+  ATTACH_LIMIT,
+  tooLong,
 } from "../utils/attachment";
 import {
   loadFileBlob,
@@ -752,22 +749,6 @@ function fileTypeLabel(file: { mime: string; name: string }): string {
   return ext.slice(0, 4) || "FIL";
 }
 
-function pageCoverageWarnings(
-  files: FileAttachment[],
-  coverage: AttachmentCoverage,
-): string[] {
-  // Leave an empty entry for files without a warning so each warning stays with
-  // its file.
-  return files.map((file, index) => {
-    if (!file.pageCount) return "";
-    const pages = coverage.files[index]?.images ?? 0;
-    if (pages >= file.pageCount) return "";
-    return pages > 0
-      ? `${file.name}: SkoleGPT kan kun se de første ${pages} af ${file.pageCount} sider.`
-      : `${file.name}: SkoleGPT kan ikke se nogen sider fra filen. Fjern andre vedhæftninger for at få plads.`;
-  });
-}
-
 // Opens what the server said, so it can go in a fault report.
 function ErrorInfo(props: { info: string }) {
   const [open, setOpen] = useState(false);
@@ -955,34 +936,6 @@ function _Chat() {
     };
   }, []);
   const [uploading, setUploading] = useState(false);
-  const [attachmentNotice, setAttachmentNotice] = useState<{
-    source: typeof attachments;
-    messages: string[];
-  }>();
-  useEffect(() => {
-    if (!attachments.files.some((file) => file.pageCount)) {
-      setAttachmentNotice(undefined);
-      return;
-    }
-    if (env.APP !== "skolegpt" || uploading) return;
-    // Adding or removing one attachment can change how many pages fit from
-    // another.
-    const coverage = getAttachmentCoverage(
-      attachments.files,
-      attachments.images.map(imageTokensFromUrl),
-    );
-    setAttachmentNotice({
-      source: attachments,
-      messages: pageCoverageWarnings(attachments.files, coverage),
-    });
-  }, [attachments, uploading]);
-  // Show warnings only when they match the current draft and its files have
-  // finished loading.
-  const fileWarnings =
-    (!uploading &&
-      attachmentNotice?.source === attachments &&
-      attachmentNotice.messages) ||
-    [];
   const [isDragging, setIsDragging] = useState(false);
   const [viewerAttachment, setViewerAttachment] =
     useState<FileAttachment | null>(null);
@@ -1661,8 +1614,7 @@ function _Chat() {
       await previous;
       const problems: string[] = [];
       let skippedImages = 0;
-      let skippedFiles = false;
-      let fullDraft: typeof attachments | undefined;
+      let noRoomForImages = false;
       // Read pictures first so a failed upload still leaves room for document
       // pages.
       for (const file of [
@@ -1681,53 +1633,42 @@ function _Chat() {
             const dataUrl = await compressImage(file, 256 * 1024);
             if (!isCurrent()) return;
             const current = attachmentsRef.current;
+            if (
+              env.APP === "skolegpt" &&
+              !attachmentsFit(current.files, [...current.images, dataUrl])
+            ) {
+              noRoomForImages = true;
+              continue;
+            }
             updateAttachments({
               ...current,
               images: [...current.images, dataUrl],
               imageNames: [...current.imageNames, file.name || ""],
             });
           } else {
-            let checked: typeof attachments;
-            let full: boolean;
-            checked = attachmentsRef.current;
-            full =
-              checked === fullDraft ||
-              (env.APP === "skolegpt"
-                ? isAttachmentBudgetFull(
-                    checked.files,
-                    checked.images.map(imageTokensFromUrl),
-                  )
-                : isAttachmentBudgetFull(checked.files, checked.images.length));
-            if (!isCurrent()) return;
-            if (full) {
-              fullDraft = checked;
-              skippedFiles = true;
-              continue;
-            }
             const result = await fileToAttachment(file);
             unattached = result;
             if (!isCurrent()) return;
-            if (env.APP === "skolegpt") {
-              checked = attachmentsRef.current;
-              const coverage = getAttachmentCoverage(
-                [...checked.files, result],
-                checked.images.map(imageTokensFromUrl),
+            // Every picture and file must go into the message in full. Then
+            // removing one can never push out another.
+            const current = attachmentsRef.current;
+            if (
+              env.APP === "skolegpt" &&
+              !attachmentsFit([...current.files, result], current.images)
+            ) {
+              // A text file can be too long with nothing else attached.
+              problems.push(
+                result.text && !attachmentsFit([result], [])
+                  ? tooLong(file.name)
+                  : `Der er ikke plads til hele ${file.name}. ${ATTACH_LIMIT}`,
               );
-              const included =
-                coverage.files[checked.files.length]?.included ?? false;
-              if (!included) {
-                problems.push(
-                  `${file.name} kunne ikke vedhæftes. Der er ikke plads til ${result.pageCount ? "flere sider" : "filens indhold"}. Send de vedhæftede filer først, eller fjern en af dem.`,
-                );
-                continue;
-              }
+              continue;
             }
             updateAttachments({
-              ...attachmentsRef.current,
-              files: [...attachmentsRef.current.files, result],
+              ...current,
+              files: [...current.files, result],
             });
             unattached = undefined;
-            if (result.warning) problems.push(result.warning);
           }
         } catch (e: any) {
           problems.push(e?.message || "Kunne ikke vedhæfte filen.");
@@ -1737,13 +1678,11 @@ function _Chat() {
         }
       }
       if (!isCurrent()) return;
-      if (skippedFiles) {
-        problems.push(
-          "Der er ikke plads til flere filer. Send de vedhæftede først, eller fjern en af dem.",
-        );
-      }
       if (skippedImages > 0) {
         problems.push(Locale.Chat.TooManyImages(MAX_ATTACHED_IMAGES));
+      }
+      if (noRoomForImages) {
+        problems.push(`Der er ikke plads til flere billeder. ${ATTACH_LIMIT}`);
       }
       if (problems.length > 0) showToast(problems.join(" "), undefined, 9000);
     } finally {
@@ -2586,27 +2525,6 @@ function _Chat() {
                       >
                         <PlusIcon />
                       </button>
-                      {fileWarnings[index] && (
-                        <button
-                          type="button"
-                          className={styles["attach-warning"]}
-                          title={fileWarnings[index]}
-                          aria-label={fileWarnings[index]}
-                          onClick={(event) => {
-                            event.preventDefault();
-                            showToast(fileWarnings[index], undefined, 9000);
-                          }}
-                        >
-                          <svg
-                            viewBox="0 0 24 24"
-                            aria-hidden="true"
-                            focusable="false"
-                          >
-                            <path d="M10.3 4.3a2 2 0 0 1 3.4 0l7.4 12.8a2 2 0 0 1-1.7 3H4.6a2 2 0 0 1-1.7-3Z" />
-                            <path d="M12 9v4m0 3h.01" />
-                          </svg>
-                        </button>
-                      )}
                     </div>
                   ))}
                 </div>

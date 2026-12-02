@@ -13,7 +13,9 @@ export function imageTokensFromUrl(url: string): number {
   try {
     if (!url.startsWith("data:image/jpeg;base64,")) return 300;
     const start = url.indexOf(",") + 1;
-    const data = atob(url.slice(start, start + 4096));
+    // A colour profile can sit before the size and take a few thousand bytes.
+    // So read enough to get past it.
+    const data = atob(url.slice(start, start + 16384));
     const byte = (at: number) => data.charCodeAt(at);
     const word = (at: number) => byte(at) * 256 + byte(at + 1);
     if (word(0) !== 0xffd8) return 300;

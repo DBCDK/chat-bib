@@ -11,7 +11,10 @@ import { imageTokensFromUrl } from "./gemma-image-tokens";
 
 // The model reads Word and PDF pages as pictures and text files as text.
 
+// PDF and Word files with more pages than this are refused. One message also
+// has room for about this many pages and pictures in all.
 const MAX_PAGES = 80;
+// A text file with more characters than this is refused.
 const MAX_TEXT_LENGTH = 80000;
 // The file itself is kept in IndexedDB, not localStorage, so big files still
 // work after a reload without filling up the small chat history.
@@ -32,7 +35,6 @@ type PagePictures = {
   preview: string;
   // Total pages in the document, including any we couldn't draw.
   pageCount: number;
-  warning?: string;
 };
 
 export const DOCX_MIME =
@@ -62,19 +64,12 @@ export function isImageFile(file: File): boolean {
   return file.type.startsWith("image/");
 }
 
-// Cuts a long text and tells the model on a first line that the rest is gone.
-function limitFileText(text: string): string {
-  if (text.length <= MAX_TEXT_LENGTH) return text;
-  let end = MAX_TEXT_LENGTH;
-  // Do not cut between the two halves of a character like an emoji.
-  const last = text.charCodeAt(end - 1);
-  const next = text.charCodeAt(end);
-  if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff)
-    end -= 1;
-  return (
-    "Kun begyndelsen af filen blev læst. Resten er ikke med.\n\n" +
-    text.slice(0, end)
-  );
+// Ends every message about the limit so the pupil sees the number.
+export const ATTACH_LIMIT = `Du kan højst vedhæfte ${MAX_PAGES} sider og billeder i alt.`;
+
+// What the pupil sees when a text file is too long to be sent in full.
+export function tooLong(name: string) {
+  return `Teksten i ${name} er for lang. Gør den kortere og prøv igen.`;
 }
 
 function canvasToJpeg(canvas: HTMLCanvasElement): string {
@@ -132,7 +127,8 @@ async function extractPdf(file: File): Promise<PagePictures> {
   try {
     const pdf = await loading.promise;
     totalPages = pdf.numPages;
-    const pageCount = Math.min(totalPages, MAX_PAGES);
+    // A file with too many pages is refused. So do not draw any of them.
+    const pageCount = totalPages > MAX_PAGES ? 0 : totalPages;
     for (let page = 1; page <= pageCount; page += 1) {
       let pdfPage;
       try {
@@ -162,23 +158,13 @@ async function extractPdf(file: File): Promise<PagePictures> {
 
 async function extractDocx(file: File): Promise<PagePictures> {
   const { docxToPageImages } = await import("./docx-pages");
-  const { images, texts, preview, pageCount, incomplete } =
-    await docxToPageImages(
-      file,
-      MAX_PAGES,
-      PAGE_IMAGE_WIDTH,
-      PREVIEW_WIDTH,
-      canvasToJpeg,
-    );
-  return {
-    images,
-    texts,
-    preview,
-    pageCount,
-    warning: incomplete
-      ? `${file.name}: Diagrammer og tegnede figurer i Word-filen kan mangle. Vedhæft filen som PDF, hvis de er vigtige.`
-      : undefined,
-  };
+  return docxToPageImages(
+    file,
+    MAX_PAGES,
+    PAGE_IMAGE_WIDTH,
+    PREVIEW_WIDTH,
+    canvasToJpeg,
+  );
 }
 
 // Keep the original file in IndexedDB so the pupil can reopen it from the chat.
@@ -209,12 +195,22 @@ export async function fileToAttachment(file: File): Promise<FileAttachment> {
       const result = await (isPdf ? extractPdf(file) : extractDocx(file)).catch(
         () => null,
       );
+      if (result && result.pageCount > MAX_PAGES) {
+        throw new Error(`${file.name} har for mange sider. ${ATTACH_LIMIT}`);
+      }
       if (!result?.images.length) {
         throw new Error(
           `${isPdf ? "Pdf" : "Word"}-filen kunne ikke læses. Er den beskyttet med en adgangskode?`,
         );
       }
-      const { images, texts, preview, warning, pageCount } = result;
+      const { images, texts, preview, pageCount } = result;
+      // The model must get every page. So refuse a file where a page could not
+      // be drawn.
+      if (images.length < pageCount) {
+        throw new Error(
+          `Kun ${images.length} af ${pageCount} sider i ${file.name} kunne læses. Filen blev ikke vedhæftet.`,
+        );
+      }
       // Load the page pictures when sending a request so they stay out of chat
       // history.
       await saveFileImages(id, images);
@@ -224,24 +220,19 @@ export async function fileToAttachment(file: File): Promise<FileAttachment> {
         mime: isPdf ? "application/pdf" : DOCX_MIME,
         id,
         preview,
-        warning,
         imageCount: images.length,
         imageTokens: images.map(imageTokensFromUrl),
         pageCount,
       };
     }
 
-    // Only the start of a text file is used. So only read that much and not a
-    // file that can be 150 MB. One character takes at most 4 bytes.
-    const rawText = await file.slice(0, 4 * (MAX_TEXT_LENGTH + 1)).text();
-    if (!rawText.trim())
-      throw new Error("Filen indeholder ingen læsbar tekst.");
-    const text = limitFileText(rawText);
-    const warning =
-      rawText.length > MAX_TEXT_LENGTH
-        ? file.name + " er for lang. Kun begyndelsen blev læst."
-        : undefined;
-    return { name: file.name, mime, id, text, warning };
+    // A text file is sent in full or not at all. So read just enough to see
+    // if it is too long and not a file that can be 150 MB. One character takes
+    // at most 4 bytes.
+    const text = await file.slice(0, 4 * (MAX_TEXT_LENGTH + 1)).text();
+    if (!text.trim()) throw new Error("Filen indeholder ingen læsbar tekst.");
+    if (text.length > MAX_TEXT_LENGTH) throw new Error(tooLong(file.name));
+    return { name: file.name, mime, id, text };
   } catch (error) {
     await deleteFileBlob(id);
     throw error;

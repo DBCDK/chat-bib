@@ -15,42 +15,6 @@
   position: relative;
 }
 
-.attach-warning {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 24px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: #a66b14;
-  cursor: pointer;
-
-  svg {
-    width: 14px;
-    height: 14px;
-    fill: #fff8e7;
-    stroke: currentColor;
-    stroke-width: 1.75;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-
-  &:hover {
-    background-color: #fff8e7;
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--primary);
-    outline-offset: -2px;
-  }
-}
-
 .attach-item-image {
   width: 64px;
   height: 64px;

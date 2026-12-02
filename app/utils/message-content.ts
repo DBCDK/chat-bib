@@ -4,6 +4,7 @@ import type {
   RequestMessage,
 } from "../client/api";
 import { MessageRole } from "../typing";
+import { imageTokensFromUrl } from "./gemma-image-tokens";
 
 export function getMessageTextContent(message: RequestMessage) {
   if (typeof message.content === "string") {
@@ -91,7 +92,7 @@ export function textTokens(text: string): number {
   return tokens;
 }
 
-export function imageCost(tokens?: number): number {
+function imageCost(tokens?: number): number {
   return typeof tokens === "number" && Number.isFinite(tokens) && tokens > 0
     ? tokens
     : IMAGE_TOKENS;
@@ -179,23 +180,17 @@ function fitFile(
   return fit;
 }
 
-// Use the same rules as a real request so the upload warning matches what the
-// model gets. Empty picture URLs are enough to check the size.
-export type AttachmentCoverage = {
-  remaining: number;
-  files: { images: number; included: boolean }[];
-};
-
-export function getAttachmentCoverage(
+// True when every file goes into one message in full next to the photos. It
+// uses the same rules as a real request so the answer matches what the model
+// gets. At most ten photos can be attached and they always fit. Empty page
+// pictures are enough to check the size.
+export function attachmentsFit(
   files: FileAttachment[],
-  pictureCount: number | number[],
-): AttachmentCoverage {
-  const costs = Array.isArray(pictureCount)
-    ? pictureCount.map(imageCost)
-    : Array(pictureCount).fill(IMAGE_TOKENS);
-  const content: MultimodalContent[] = costs.map((tokens) => ({
+  photos: string[],
+): boolean {
+  const content: MultimodalContent[] = photos.map((url) => ({
     type: "image_url",
-    image_url: { url: "", tokens },
+    image_url: { url },
   }));
   for (const file of files) {
     content.push({
@@ -207,31 +202,15 @@ export function getAttachmentCoverage(
       },
     });
   }
-  const budget = { remaining: MATERIAL_TOKEN_BUDGET };
-  const coverage: AttachmentCoverage["files"] = [];
+  const coverage: { whole: boolean }[] = [];
   getMessageContentForApi(
     { role: MessageRole.User, content },
     true,
     new Set(),
-    budget,
+    { remaining: MATERIAL_TOKEN_BUDGET },
     coverage,
   );
-  return { remaining: budget.remaining, files: coverage };
-}
-
-export function isAttachmentBudgetFull(
-  files: FileAttachment[],
-  pictureCount: number | number[],
-): boolean {
-  if (files.length === 0) {
-    const costs = Array.isArray(pictureCount)
-      ? pictureCount.map(imageCost)
-      : Array(pictureCount).fill(IMAGE_TOKENS);
-    return (
-      costs.reduce((total, cost) => total + cost, 0) >= MATERIAL_TOKEN_BUDGET
-    );
-  }
-  return getAttachmentCoverage(files, pictureCount).remaining <= 0;
+  return coverage.every((file) => file.whole);
 }
 
 // Pass the same set and budget to each message so a file is counted once per
@@ -241,7 +220,8 @@ export function getMessageContentForApi(
   keepImages = true,
   seenFileTexts?: Set<string>,
   budget?: { remaining: number },
-  coverage?: AttachmentCoverage["files"],
+  // Gets one entry per file. It says if all of the file went into the message.
+  coverage?: { whole: boolean }[],
 ): string | MultimodalContent[] {
   if (typeof message.content === "string") {
     return message.content;
@@ -262,13 +242,13 @@ export function getMessageContentForApi(
   const own = ownPictures.length;
   let ownSent = 0;
   for (const part of ownParts) {
-    const cost = imageCost(part.image_url?.tokens);
+    const cost = imageTokensFromUrl(part.image_url?.url ?? "");
     if (budget && cost > budget.remaining) break;
     ownSent += 1;
     if (budget) budget.remaining -= cost;
   }
   for (const f of getMessageFiles(message)) {
-    const covered = { images: 0, included: false };
+    const covered = { whole: false };
     coverage?.push(covered);
     if (!f.text && !f.pageCount) continue;
     // Requests that skip pictures also skip these files. They don't need a warning
@@ -338,8 +318,8 @@ export function getMessageContentForApi(
     pictureCost += pictureCosts[sendPictures];
     if (!firstCaption && sendPictures > 0) firstCaption = captions[0];
     materialParts.push(part);
-    covered.images = sendPictures;
-    covered.included = true;
+    covered.whole =
+      sendPictures === pictures.length && fileText === (f.text ?? "");
     for (let n = 1; n <= sendPictures; n += 1) {
       filePictures.push(
         { type: "text", text: captions[n - 1] },

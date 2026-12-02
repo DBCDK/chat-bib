@@ -242,7 +242,6 @@ async function prepare(file: Blob) {
   const { default: JSZip } = await import("jszip");
   const zip = await JSZip.loadAsync(file);
   let sections: Section[] = [];
-  let incomplete = false;
   // The Word reader skips the setting that hides space between neighbouring
   // paragraphs with the same style. This is common in lists.
   const contextual = new Map<string, boolean>();
@@ -266,15 +265,12 @@ async function prepare(file: Blob) {
     }
     if (name === "word/document.xml") {
       ({ xml, sections } = fixSections(xml));
-      // The Word reader leaves out charts, SmartArt and embedded objects.
-      incomplete = /<(c:chart|dgm:relIds|w:object)\b/.test(xml);
     }
     zip.file(name, xml);
   }
   return {
     file: await zip.generateAsync({ type: "blob" }),
     sections,
-    incomplete,
     contextual,
   };
 }
@@ -1448,10 +1444,8 @@ export type DocxPages = {
   images: string[];
   texts: PageText[];
   preview: string;
-  // Includes pages beyond the preview limit.
+  // Every page in the file. Nothing is drawn when there are more than maxPages.
   pageCount: number;
-  // Set when the file contains something we cannot draw, such as a chart.
-  incomplete: boolean;
 };
 
 // Stop at the first page we cannot draw so the pictures keep their page numbers.
@@ -1463,7 +1457,7 @@ export async function docxToPageImages(
   toJpeg: (canvas: HTMLCanvasElement) => string,
 ): Promise<DocxPages> {
   const { parseAsync, renderDocument } = await import("docx-preview");
-  const { file, sections, incomplete, contextual } = await prepare(source);
+  const { file, sections, contextual } = await prepare(source);
   const frame = document.createElement("iframe");
   frame.setAttribute("sandbox", "allow-same-origin");
   // Keep the frame hidden but let the browser lay out its contents.
@@ -1513,6 +1507,10 @@ export async function docxToPageImages(
 
     const { flows, ends } = paginate(sheets, sections);
     const pageCount = flows.reduce((sum, flow) => sum + flow.pages, 0);
+    // A file with too many pages is refused. So do not draw any of them.
+    if (pageCount > maxPages) {
+      return { images: [], texts: [], preview: "", pageCount };
+    }
 
     const serializer = new XMLSerializer();
     // Pictures are drawn separately. Leave a blank image in each one's place.
@@ -1538,7 +1536,6 @@ export async function docxToPageImages(
     // Empty copies of earlier list items keep the numbering going across pages.
     let numbered = "";
     drawing: for (const flow of flows) {
-      if (images.length >= maxPages) break;
       const content = Array.from(flow.body.childNodes).map(pageText).join("");
       const corner = flow.body.getBoundingClientRect();
       // Only the body text shrinks. The header and footer keep their original size.
@@ -1574,19 +1571,14 @@ export async function docxToPageImages(
         corner.top - text.y,
         big.width,
         scale * flow.zoom,
-        Math.min(flow.pages, maxPages - images.length),
+        flow.pages,
       );
       const setup = flow.sheet.getAttribute("style");
       const background = doc.defaultView!.getComputedStyle(
         flow.sheet,
       ).backgroundColor;
       for (let from = 0; from < flow.pages; from += BATCH) {
-        const to = Math.min(
-          flow.pages,
-          from + BATCH,
-          from + maxPages - images.length,
-        );
-        if (to <= from) break;
+        const to = Math.min(flow.pages, from + BATCH);
         // The copy must match the page size the picture draws in so the header
         // and footer words land where they appear.
         probe.style.width = `${(to - from) * flow.width}px`;
@@ -1773,7 +1765,7 @@ export async function docxToPageImages(
         .map((p) => `<p class="${p.getAttribute("class")}"></p>`)
         .join("");
     }
-    return { images, texts, preview, pageCount, incomplete };
+    return { images, texts, preview, pageCount };
   } finally {
     frame.remove();
   }

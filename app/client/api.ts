@@ -32,7 +32,6 @@ export interface FileAttachment {
   imageTokens?: number[];
   // Total pages in the document. Older PDFs stored as text have no page count.
   pageCount?: number;
-  warning?: string;
 }
 
 export interface MultimodalContent {
@@ -43,8 +42,6 @@ export interface MultimodalContent {
     // the image's file name, kept for the screen (hover text + preview title).
     // removed before we send the request to the model in getMessageContentForApi.
     name?: string;
-    // Used to count tokens before sending the picture.
-    tokens?: number;
   };
   file?: FileAttachment;
 }

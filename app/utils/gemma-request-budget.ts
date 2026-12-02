@@ -1,5 +1,6 @@
 import type { RequestMessage } from "../client/api";
-import { imageCost, textTokens } from "./message-content";
+import { imageTokensFromUrl } from "./gemma-image-tokens";
+import { textTokens } from "./message-content";
 
 const GEMMA_CONTEXT_TOKENS = 32768;
 // Leave room for the model to think and answer. Shorter requests leave more room.
@@ -16,8 +17,9 @@ function requestTokens(messages: Pick<RequestMessage, "content">[]): number {
       continue;
     }
     for (const part of message.content) {
+      // Count a picture by its real size like the attach check does.
       if (part.type === "image_url")
-        tokens += imageCost(part.image_url?.tokens);
+        tokens += imageTokensFromUrl(part.image_url?.url ?? "");
       else tokens += textTokens(part.text ?? "");
     }
   }
