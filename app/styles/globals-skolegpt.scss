@@ -457,6 +457,55 @@ pre {
   border-radius: 11px;
 }
 
+// assistentens ikon til venstre for navnet og antal beskeder i toppen af
+// chatten (SHOW_MASK_NAME_IN_HEADER)
+.chat-header-with-avatar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 10px;
+
+  .chat-header-avatar {
+    grid-row: span 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 40px;
+    height: 40px;
+    border: 1px solid rgba(0, 0, 0, 0.1); // samme som stregen under toppen (window.scss)
+    border-radius: 12px;
+
+    // boksen er rammen, så ikonet selv har ingen kant
+    .user-avatar {
+      border: none;
+      box-shadow: none;
+    }
+
+    // robot-ikonet kan ikke skaleres (svg uden viewBox), så det beholder sine
+    // 30px. block fjerner luften under det
+    svg {
+      display: block;
+    }
+
+    // emojien vokser med, fra 18px til 24px. Størrelsen står i billedets
+    // style, så den skaleres her
+    img {
+      transform: scale(1.33);
+    }
+  }
+
+  // assistentens navn
+  .window-header-main-title {
+    font-size: 24px;
+  }
+
+  // "0 beskeder"
+  .window-header-sub-title {
+    color: var(--dark-text); // Sort-500
+  }
+}
+
 .one-line {
   white-space: nowrap;
   overflow: hidden;
