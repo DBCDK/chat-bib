@@ -295,6 +295,7 @@ function Meter(props: { tokens: number }) {
             aria-label="Luk"
             onClick={() => energyDialog.current?.close()}
           >
+            ×
           </button>
         </div>
         <div className="sgv-meter-comparison" aria-live="polite" aria-atomic>
