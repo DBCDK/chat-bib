@@ -1533,21 +1533,24 @@ function _Chat() {
           </div>
         )}
         <div className={styles.topbarButtonContainer}>
-          <ChatAction
-            onClick={nextTheme}
-            //  text={Locale.Chat.InputActions.Theme[theme]}
-            icon={
-              <>
-                {theme === Theme.Auto ? (
-                  <AutoIcon />
-                ) : theme === Theme.Light ? (
-                  <LightIcon />
-                ) : theme === Theme.Dark ? (
-                  <DarkIcon />
-                ) : null}
-              </>
-            }
-          />
+          {/* SkoleGPT chooses the theme on the Settings page instead */}
+          {!env.THEME_IN_SETTINGS && (
+            <ChatAction
+              onClick={nextTheme}
+              //  text={Locale.Chat.InputActions.Theme[theme]}
+              icon={
+                <>
+                  {theme === Theme.Auto ? (
+                    <AutoIcon />
+                  ) : theme === Theme.Light ? (
+                    <LightIcon />
+                  ) : theme === Theme.Dark ? (
+                    <DarkIcon />
+                  ) : null}
+                </>
+              }
+            />
+          )}
           {env.ENABLE_TTSASR && (
             <IconButton
               className={styles.ttsToggleButton}
