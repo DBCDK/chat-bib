@@ -1,0 +1,23 @@
+// "Avancerede indstillinger" i "Byg din egen assistent", se mask-advanced.tsx
+
+.advanced {
+  summary {
+    cursor: pointer;
+    font-size: 16px;
+    font-weight: 600;
+    padding: 8px 0;
+  }
+
+  &[open] summary {
+    margin-bottom: 8px;
+  }
+}
+
+details.advanced [class*="list-header"] [class*="list-item-title"] {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+details.advanced [class*="list-header"] [class*="list-item-sub-title"] {
+  color: var(--dark-text); 
+}
