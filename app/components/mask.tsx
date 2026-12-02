@@ -68,6 +68,7 @@ import {
 } from "@hello-pangea/dnd";
 import { getMessageTextContent } from "../utils";
 import { InputRange } from "./input-range";
+import { MaskAdvancedSettings } from "./mask-advanced";
 import { env } from "../utils/appsettings";
 
 // drag and drop helper function
@@ -324,51 +325,12 @@ export function MaskConfig(props: {
           />
         </div>
 
-        <details className={styles["guided-advanced"]}>
-          <summary>{Locale.Mask.Config.Advanced}</summary>
-          {/* the prompts with a role (system, user, assistant), as in the
-              advanced view of the other apps. The system prompt has its own
-              field above, so the list starts after it */}
-          <ContextPrompts
-            context={props.mask.context.slice(1)}
-            updateContext={(updater) => {
-              const [systemPrompt, ...rest] = props.mask.context;
-              updater(rest);
-              props.updateMask(
-                (mask) =>
-                  (mask.context = [
-                    systemPrompt ??
-                      createMessage({ role: MessageRole.System, content: "" }),
-                    ...rest,
-                  ]),
-              );
-            }}
-          />
-          <List>
-            <ListItem
-              title={Locale.Mask.Config.HideContext.Title}
-              subTitle={Locale.Mask.Config.HideContext.SubTitle}
-            >
-              <input
-                aria-label={Locale.Mask.Config.HideContext.Title}
-                type="checkbox"
-                checked={props.mask.hideContext}
-                onChange={(e) => {
-                  props.updateMask((mask) => {
-                    mask.hideContext = e.currentTarget.checked;
-                  });
-                }}
-              ></input>
-            </ListItem>
-          </List>
-          <List>
-            <ModelConfigList
-              modelConfig={{ ...props.mask.modelConfig }}
-              updateConfig={updateConfig}
-            />
-            {props.extraListItems}
-          </List>
-        </details>
+        <MaskAdvancedSettings
+          mask={props.mask}
+          updateMask={props.updateMask}
+          updateConfig={updateConfig}
+          extraListItems={props.extraListItems}
+        />
       </div>
     );
   }

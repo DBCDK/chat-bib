@@ -149,20 +149,6 @@
   text-align: left;
 }
 
-// "Avancerede indstillinger" som fold-ud i stedet for et flueben
-.guided-advanced {
-  summary {
-    cursor: pointer;
-    font-size: 16px;
-    font-weight: 600;
-    padding: 8px 0;
-  }
-
-  &[open] summary {
-    margin-bottom: 8px;
-  }
-}
-
 .share-button-anchor {
   position: relative;
   display: inline-block;
