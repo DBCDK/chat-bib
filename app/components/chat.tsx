@@ -110,6 +110,7 @@ import {
 } from "../constant";
 import { Avatar } from "./emoji";
 import { ContextPrompts, MaskAvatar, MaskConfig } from "./mask";
+import { UsageMeter } from "./usage-meter";
 import { useMaskStore } from "../store/mask";
 import { ChatCommandPrefix, useChatCommand, useCommand } from "../command";
 import { ExportMessageModal } from "./exporter";
@@ -1533,6 +1534,9 @@ function _Chat() {
           </div>
         )}
         <div className={styles.topbarButtonContainer}>
+          {!isMobileScreen && env.USAGE_METER && (
+            <UsageMeter session={session} />
+          )}
           <ChatAction
             onClick={nextTheme}
             //  text={Locale.Chat.InputActions.Theme[theme]}

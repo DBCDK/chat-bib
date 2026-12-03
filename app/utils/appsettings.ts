@@ -82,6 +82,9 @@ const skolegpt: RuntimeEnv = {
   // placeholders, the advanced settings as a fold-out section instead of a
   // checkbox, and a check mark on the save button
   MASK_GUIDED_EDITOR: "true",
+  // the chat header shows how many tokens SkoleGPT has written in the chat
+  // and an estimate of the energy used (usage-meter.tsx)
+  USAGE_METER: "true",
 };
 const chatdbc: RuntimeEnv = {
   APP: "chatdbc",
