@@ -1,5 +1,6 @@
-import { del, get, promisifyRequest, type UseStore } from "idb-keyval";
+import { delMany, get, promisifyRequest, type UseStore } from "idb-keyval";
 import { createBrowserStore } from "./indexeddb-store";
+import type { PageText } from "./docx-pages";
 
 // Store attachment files separately. Chats refer to the files by ID.
 const DELETED = ":deleted";
@@ -16,7 +17,15 @@ export function stopFileSaves(): void {
   wiping = true;
 }
 
-export async function saveFileBlob(id: string, blob: Blob): Promise<void> {
+// Store page pictures separately so each update to a reply doesn't save them again.
+const imagesKey = (id: string) => id + ":images";
+// The Word viewer uses the saved words to make each page searchable.
+const textsKey = (id: string) => id + ":texts";
+
+async function saveGuarded(
+  key: IDBValidKey,
+  value: Blob | string[] | PageText[],
+): Promise<void> {
   try {
     if (wiping) throw new Error("Data was deleted");
     await files()("readwrite", (store) => {
@@ -34,7 +43,7 @@ export async function saveFileBlob(id: string, blob: Blob): Promise<void> {
           return;
         }
         try {
-          store.put(blob, id);
+          store.put(value, key);
         } catch {
           store.transaction.abort();
         }
@@ -43,6 +52,28 @@ export async function saveFileBlob(id: string, blob: Blob): Promise<void> {
     });
   } catch {
     throw new Error("Filen kunne ikke gemmes. Prøv igen.");
+  }
+}
+
+export function saveFileBlob(id: string, blob: Blob): Promise<void> {
+  return saveGuarded(id, blob);
+}
+
+export function saveFileImages(id: string, images: string[]): Promise<void> {
+  return saveGuarded(imagesKey(id), images);
+}
+
+// The words are only used for search. So a failed save is ignored and the file
+// stays attached. A save that is refused because the data was deleted still
+// stops the upload.
+export async function saveFileTexts(
+  id: string,
+  texts: PageText[],
+): Promise<void> {
+  try {
+    await saveGuarded(textsKey(id), texts);
+  } catch (error) {
+    if (wiping) throw error;
   }
 }
 
@@ -55,10 +86,29 @@ export async function loadFileBlob(id: string): Promise<Blob | null> {
   }
 }
 
+export async function loadFileImages(id: string): Promise<string[] | null> {
+  try {
+    const value = await get(imagesKey(id), files());
+    return Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function loadFileTexts(id: string): Promise<PageText[] | null> {
+  try {
+    const value = await get(textsKey(id), files());
+    return Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function deleteFileBlob(id: string): Promise<void> {
   if (wiping) return;
   try {
-    await del(id, files());
+    // Delete the original file, its page pictures and its search text together.
+    await delMany([id, imagesKey(id), textsKey(id)], files());
   } catch {
     // Allow removal from the chat even if deleting the saved file fails.
   }

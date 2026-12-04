@@ -9,6 +9,7 @@ import { usePromptStore } from "../store/prompt";
 import { StoreKey } from "../constant";
 import { merge } from "./merge";
 import { downloadAs } from "../utils";
+import { addFilePicturesToExport } from "./attachment-export";
 
 type NonFunctionKeys<T> = {
   [K in keyof T]: T[K] extends (...args: any[]) => any ? never : K;
@@ -129,8 +130,22 @@ export function getLocalAppState() {
   return appState;
 }
 
-export function exportLocalAppState() {
-  const state = getLocalAppState();
+export async function exportLocalAppState() {
+  // Add the saved pictures to a copy of the chat for the backup.
+  const state = JSON.parse(JSON.stringify(getLocalAppState())) as AppState;
+  // This also runs after a crash. Then the saved state can be broken.
+  const arrayOrEmpty = <T>(value: T[] | undefined): T[] =>
+    Array.isArray(value) ? value : [];
+  const messages = [
+    ...arrayOrEmpty(state[StoreKey.Chat]?.sessions).flatMap((session) => [
+      ...arrayOrEmpty(session?.messages),
+      ...arrayOrEmpty(session?.mask?.context),
+    ]),
+    ...Object.values(state[StoreKey.Mask]?.masks ?? {}).flatMap((mask) =>
+      arrayOrEmpty(mask?.context),
+    ),
+  ];
+  await addFilePicturesToExport(messages);
   const fileName = `Backup-${new Date().toLocaleString()}.json`;
   return downloadAs(JSON.stringify(state), fileName);
 }

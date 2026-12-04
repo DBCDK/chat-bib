@@ -144,6 +144,9 @@ export enum SearchSpeed {
   Slow = "slow",
 }
 
+// Pages from Word files and PDFs do not count toward this picture limit.
+export const MAX_ATTACHED_IMAGES = 10;
+
 export const CHAT_PAGE_SIZE = 15;
 export const MAX_RENDER_MSG_COUNT = 45;
 

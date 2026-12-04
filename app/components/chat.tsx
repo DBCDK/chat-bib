@@ -1,3 +1,4 @@
+import { attachmentsFit } from "../utils/message-content";
 import { useDebouncedCallback } from "use-debounce";
 import React, {
   useState,
@@ -5,6 +6,7 @@ import React, {
   useEffect,
   useMemo,
   useCallback,
+  startTransition,
   Fragment,
   RefObject,
 } from "react";
@@ -76,8 +78,21 @@ import {
 } from "../utils";
 
 import { compressImage } from "@/app/utils/chat";
-import { fileToAttachment, isImageFile, FILE_ACCEPT } from "../utils/attachment";
-import { loadFileBlob, deleteFileBlob } from "../utils/file-store";
+import {
+  fileToAttachment,
+  isImageFile,
+  FILE_ACCEPT,
+  DOCX_MIME,
+  ATTACH_LIMIT,
+  tooLong,
+} from "../utils/attachment";
+import {
+  loadFileBlob,
+  loadFileImages,
+  loadFileTexts,
+  deleteFileBlob,
+} from "../utils/file-store";
+import type { PageText } from "../utils/docx-pages";
 
 import dynamic from "next/dynamic";
 
@@ -104,6 +119,7 @@ import {
   type DbcLlmEndpointModel,
   LAST_INPUT_KEY,
   MALICIOUS_ANSWER,
+  MAX_ATTACHED_IMAGES,
   Path,
   REQUEST_TIMEOUT_MS,
   UNFINISHED_INPUT,
@@ -459,8 +475,7 @@ function useScrollToBottom(
 
 export function ChatActions(props: {
   uploadImage: () => void;
-  setAttachImages: (images: string[]) => void;
-  setUploading: (uploading: boolean) => void;
+  clearImages: () => void;
   showPromptModal: () => void;
   scrollToBottom: () => void;
   showPromptHints: () => void;
@@ -524,8 +539,7 @@ export function ChatActions(props: {
   useEffect(() => {
     const show = isVisionModel(currentModel);
     if (!show) {
-      props.setAttachImages([]);
-      props.setUploading(false);
+      props.clearImages();
     }
 
     // if current model is not available
@@ -662,6 +676,10 @@ export function EditMessageModal(props: { onClose: () => void }) {
   const chatStore = useChatStore();
   const session = chatStore.currentSession();
   const [messages, setMessages] = useState(session.messages.slice());
+  // Ids present when the editor opened. New messages will not be in here.
+  const [originalIds] = useState(
+    () => new Set(session.messages.map((message) => message.id)),
+  );
 
   return (
     <div className="modal-mask">
@@ -683,9 +701,14 @@ export function EditMessageModal(props: { onClose: () => void }) {
             icon={<ConfirmIcon />}
             key="ok"
             onClick={() => {
-              chatStore.updateCurrentSession(
-                (session) => (session.messages = messages),
-              );
+              chatStore.updateCurrentSession((session) => {
+                // A question and its answer can arrive while this editor is open.
+                // Keep those new messages so pressing OK does not delete them.
+                const added = session.messages.filter(
+                  (message) => !originalIds.has(message.id),
+                );
+                session.messages = messages.concat(added);
+              });
               props.onClose();
             }}
           />,
@@ -752,6 +775,32 @@ function ErrorInfo(props: { info: string }) {
   );
 }
 
+// The text over each Word page lets the browser find words in the picture. Reuse
+// it while a chat reply is coming in.
+const PageWords = React.memo(function PageWords(props: { text: PageText }) {
+  const { width, height, words } = props.text;
+  return (
+    <svg viewBox={`0 0 ${width} ${height}`}>
+      {/* Use one text element so Find can match a whole phrase. */}
+      <text>
+        {words.flatMap(([word, left, top, wide, high, rest], order) => [
+          rest ? null : " ",
+          <tspan
+            key={order}
+            x={left}
+            y={top + high * 0.8}
+            fontSize={high * 0.88}
+            textLength={wide}
+            lengthAdjust="spacingAndGlyphs"
+          >
+            {word}
+          </tspan>,
+        ])}
+      </text>
+    </svg>
+  );
+});
+
 function _Chat() {
   type RenderMessage = ChatMessage & { preview?: boolean };
 
@@ -762,8 +811,7 @@ function _Chat() {
   // attachments are only turned on for SkoleGPT, and only on models that can
   // read them. other apps never see the attach button, drag-drop or paste.
   const canAttach =
-    !!env.ENABLE_ATTACHMENTS &&
-    isVisionModel(session.mask.modelConfig.model);
+    !!env.ENABLE_ATTACHMENTS && isVisionModel(session.mask.modelConfig.model);
 
   // This reads new chat answers out loud by itself, but only for skolegpt,
   // and only once the user turns on the auto read button in the chat
@@ -855,38 +903,105 @@ function _Chat() {
   const [hitBottom, setHitBottom] = useState(true);
   const isMobileScreen = useMobileScreen();
   const navigate = useNavigate();
-  const [attachImages, setAttachImages] = useState<string[]>([]);
-  // filenames aligned by index with attachImages (used for hover title + preview)
-  const [attachImageNames, setAttachImageNames] = useState<string[]>([]);
-  const [attachFiles, setAttachFiles] = useState<FileAttachment[]>([]);
+  const [attachments, setAttachments] = useState({
+    images: [] as string[],
+    imageNames: [] as string[],
+    files: [] as FileAttachment[],
+  });
+  const attachmentsRef = useRef(attachments);
+  const {
+    images: attachImages,
+    imageNames: attachImageNames,
+    files: attachFiles,
+  } = attachments;
+  // Set the ref right away so uploads and removals see each other's changes.
+  function updateAttachments(next: typeof attachments) {
+    attachmentsRef.current = next;
+    setAttachments(next);
+  }
+  const uploadQueue = useRef(Promise.resolve());
+  const reading = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      // In development React can reopen the chat right after cleanup. Give it a
+      // chance to do that before deleting draft files.
+      queueMicrotask(() => {
+        if (mounted.current) return;
+        for (const file of attachmentsRef.current.files) {
+          if (file.id) void deleteFileBlob(file.id);
+        }
+      });
+    };
+  }, []);
   const [uploading, setUploading] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [viewerAttachment, setViewerAttachment] =
     useState<FileAttachment | null>(null);
-  // The link the viewer shows for the open attachment. For files kept in
-  // IndexedDB we look the file up by its id and make a temporary link here; for
-  // older files and images we just use the link that's already stored.
-  const [viewerUrl, setViewerUrl] = useState<string>("");
+  // Keep the URL and file type together so the viewer uses the right sandbox
+  // setting.
+  const [viewer, setViewer] = useState({ url: "", isPdf: false });
+  // An empty list means the pages are missing. An undefined list means they are
+  // still loading.
+  const [viewerPages, setViewerPages] = useState<string[]>();
+  const [viewerTexts, setViewerTexts] = useState<PageText[]>([]);
   useEffect(() => {
-    if (!viewerAttachment) {
-      setViewerUrl("");
-      return;
+    setViewer({ url: "", isPdf: false });
+    setViewerPages(undefined);
+    setViewerTexts([]);
+    if (!viewerAttachment) return;
+    const { url, id, mime } = viewerAttachment;
+    // The Word preview uses the same pictures we made for the model.
+    if (mime === DOCX_MIME) {
+      // Backups contain page pictures but no search text. New uploads keep both
+      // in IndexedDB.
+      if (viewerAttachment.images?.length) {
+        setViewerPages(viewerAttachment.images);
+        return;
+      }
+      let cancelled = false;
+      (id ? loadFileImages(id) : Promise.resolve(null))
+        .catch(() => null)
+        .then((images) => {
+          if (!cancelled) setViewerPages(images ?? []);
+        });
+      if (id) {
+        loadFileTexts(id).then((texts) => {
+          // Let the page pictures appear without waiting for the search text.
+          if (!cancelled) startTransition(() => setViewerTexts(texts ?? []));
+        });
+      }
+      return () => {
+        cancelled = true;
+      };
     }
-    if (viewerAttachment.url) {
-      setViewerUrl(viewerAttachment.url);
-      return;
-    }
-    if (!viewerAttachment.id) {
-      setViewerUrl("");
+    // only open data and blob links. Never a link to another site
+    if (url && !/^(data|blob):/.test(url)) return;
+    // a picture is shown with <img> and that cannot run code
+    if (url && mime.startsWith("image/")) {
+      setViewer({ url, isPdf: false });
       return;
     }
     let objectUrl = "";
     let cancelled = false;
-    loadFileBlob(viewerAttachment.id).then((blob) => {
-      if (cancelled || !blob) return;
-      objectUrl = URL.createObjectURL(blob);
-      setViewerUrl(objectUrl);
-    });
+    const load = url
+      ? fetch(url).then((response) => response.blob())
+      : id
+        ? loadFileBlob(id)
+        : Promise.resolve(null);
+    load
+      .then((blob) => {
+        if (cancelled || !blob) return;
+        // Set the type ourselves so an imported file cannot open as HTML. Plain
+        // text also lets the viewer show CSV files.
+        const isPdf = mime === "application/pdf";
+        const type = isPdf ? "application/pdf" : "text/plain;charset=utf-8";
+        objectUrl = URL.createObjectURL(blob.slice(0, blob.size, type));
+        setViewer({ url: objectUrl, isPdf });
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
@@ -1013,12 +1128,22 @@ function _Chat() {
   };
 
   const doSubmit = (userInput: string) => {
+    const {
+      images: attachImages,
+      imageNames: attachImageNames,
+      files: attachFiles,
+    } = attachmentsRef.current;
     if (
       userInput.trim() === "" &&
       attachImages.length === 0 &&
       attachFiles.length === 0
     )
       return;
+    // Wait for the files so they go with this message.
+    if (reading.current > 0) {
+      showToast("Vent til filen er læst ind, og send så igen.");
+      return;
+    }
     const matchCommand = chatCommands.match(userInput);
     if (matchCommand.matched) {
       setUserInput("");
@@ -1049,9 +1174,7 @@ function _Chat() {
       );
     }
     Promise.resolve(p).then(() => setIsLoading(false));
-    setAttachImages([]);
-    setAttachImageNames([]);
-    setAttachFiles([]);
+    updateAttachments({ images: [], imageNames: [], files: [] });
     localStorage.setItem(LAST_INPUT_KEY, userInput);
     setUserInput("");
     setPromptHints([]);
@@ -1234,9 +1357,14 @@ function _Chat() {
     const textContent = getMessageTextContent(userMessage);
     const images = getMessageImages(userMessage);
     const imageNames = getMessageImageNames(userMessage);
-    // Without the files the model answers about a document it never got.
+    // Include the original attachments when sending the question again.
     chatStore
-      .onUserInput(textContent, images, getMessageFiles(userMessage), imageNames)
+      .onUserInput(
+        textContent,
+        images,
+        getMessageFiles(userMessage),
+        imageNames,
+      )
       .then(() => setIsLoading(false));
     inputRef.current?.focus();
   };
@@ -1457,33 +1585,111 @@ function _Chat() {
     processFiles(files);
   }
 
-  // used by the attach button and drag-and-drop: images get shrunk (max 3),
-  // other files get their text read out
+  // Finish one upload before checking how much room the next one has.
   async function processFiles(files: File[]) {
-    if (files.length === 0) return;
+    const isCurrent = () => {
+      const current = useChatStore.getState().currentSession();
+      return (
+        mounted.current &&
+        current.id === session.id &&
+        isVisionModel(current.mask.modelConfig.model)
+      );
+    };
+    if (files.length === 0 || !isCurrent()) return;
+    // Chats with several models can only send pictures.
+    let incoming = files;
+    if (useChatStore.getState().currentSession().multiLlmChildren?.length) {
+      incoming = files.filter(isImageFile);
+      if (incoming.length < files.length)
+        showToast(
+          "Dokumenter kan ikke bruges i en chat med flere modeller. Du kan stadig vedhæfte billeder.",
+        );
+      if (incoming.length === 0) return;
+    }
+    const previous = uploadQueue.current;
+    let release!: () => void;
+    uploadQueue.current = new Promise<void>((resolve) => (release = resolve));
+    reading.current += 1;
     setUploading(true);
     try {
-      const images = [...attachImages];
-      const imageNames = [...attachImageNames];
-      const docs = [...attachFiles];
-      for (const file of files) {
-        if (isImageFile(file)) {
-          const dataUrl = await compressImage(file, 256 * 1024);
-          if (images.length < 3) {
-            images.push(dataUrl);
-            imageNames.push(file.name || "");
+      await previous;
+      const problems: string[] = [];
+      let skippedImages = 0;
+      let noRoomForImages = false;
+      // Read pictures first so a failed upload still leaves room for document
+      // pages.
+      for (const file of [
+        ...incoming.filter(isImageFile),
+        ...incoming.filter((file) => !isImageFile(file)),
+      ]) {
+        if (!isCurrent()) return;
+        let unattached: FileAttachment | undefined;
+        // If one file fails, keep reading the others.
+        try {
+          if (isImageFile(file)) {
+            if (attachmentsRef.current.images.length >= MAX_ATTACHED_IMAGES) {
+              skippedImages += 1;
+              continue;
+            }
+            const dataUrl = await compressImage(file, 256 * 1024);
+            if (!isCurrent()) return;
+            const current = attachmentsRef.current;
+            if (
+              env.APP === "skolegpt" &&
+              !attachmentsFit(current.files, [...current.images, dataUrl])
+            ) {
+              noRoomForImages = true;
+              continue;
+            }
+            updateAttachments({
+              ...current,
+              images: [...current.images, dataUrl],
+              imageNames: [...current.imageNames, file.name || ""],
+            });
+          } else {
+            const result = await fileToAttachment(file);
+            unattached = result;
+            if (!isCurrent()) return;
+            // Every picture and file must go into the message in full. Then
+            // removing one can never push out another.
+            const current = attachmentsRef.current;
+            if (
+              env.APP === "skolegpt" &&
+              !attachmentsFit([...current.files, result], current.images)
+            ) {
+              // A text file can be too long with nothing else attached.
+              problems.push(
+                result.text && !attachmentsFit([result], [])
+                  ? tooLong(file.name)
+                  : `Der er ikke plads til hele ${file.name}. ${ATTACH_LIMIT}`,
+              );
+              continue;
+            }
+            updateAttachments({
+              ...current,
+              files: [...current.files, result],
+            });
+            unattached = undefined;
           }
-        } else {
-          docs.push(await fileToAttachment(file));
+        } catch (e: any) {
+          problems.push(e?.message || "Kunne ikke vedhæfte filen.");
+        } finally {
+          // Remove the saved copy if the file never made it into the draft.
+          if (unattached?.id) void deleteFileBlob(unattached.id);
         }
       }
-      setAttachImages(images);
-      setAttachImageNames(imageNames);
-      setAttachFiles(docs);
-    } catch (e: any) {
-      showToast(e?.message || "Kunne ikke vedhæfte filen.");
+      if (!isCurrent()) return;
+      if (skippedImages > 0) {
+        problems.push(Locale.Chat.TooManyImages(MAX_ATTACHED_IMAGES));
+      }
+      if (noRoomForImages) {
+        problems.push(`Der er ikke plads til flere billeder. ${ATTACH_LIMIT}`);
+      }
+      if (problems.length > 0) showToast(problems.join(" "), undefined, 9000);
     } finally {
-      setUploading(false);
+      release();
+      reading.current -= 1;
+      if (mounted.current && reading.current === 0) setUploading(false);
     }
   }
 
@@ -1491,7 +1697,8 @@ function _Chat() {
     const fileInput = document.createElement("input");
     fileInput.type = "file";
     fileInput.accept =
-      "image/png, image/jpeg, image/webp, image/heic, image/heif," + FILE_ACCEPT;
+      "image/png, image/jpeg, image/webp, image/heic, image/heif," +
+      FILE_ACCEPT;
     fileInput.multiple = true;
     fileInput.onchange = (event: any) =>
       processFiles(Array.from(event.target.files || []));
@@ -1948,28 +2155,26 @@ function _Chat() {
                           <div className={styles["chat-message-edit"]}>
                             <IconButton
                               icon={<EditIcon />}
+                              disabled={message.streaming}
                               onClick={async () => {
                                 const newMessage = await showPrompt(
                                   Locale.Chat.Actions.Edit,
                                   getMessageTextContent(message),
                                   10,
                                 );
-                                let newContent: string | MultimodalContent[] =
-                                  newMessage;
-                                const images = getMessageImages(message);
-                                if (images.length > 0) {
-                                  newContent = [
-                                    { type: "text", text: newMessage },
-                                  ];
-                                  for (let i = 0; i < images.length; i++) {
-                                    newContent.push({
-                                      type: "image_url",
-                                      image_url: {
-                                        url: images[i],
-                                      },
-                                    });
-                                  }
-                                }
+                                // Keep attachments when editing the message text.
+                                const rest = Array.isArray(message.content)
+                                  ? message.content.filter(
+                                      (part) => part.type !== "text",
+                                    )
+                                  : [];
+                                const newContent: string | MultimodalContent[] =
+                                  rest.length > 0
+                                    ? [
+                                        { type: "text", text: newMessage },
+                                        ...rest,
+                                      ]
+                                    : newMessage;
                                 chatStore.updateCurrentSession((session) => {
                                   const m = session.mask.context
                                     .concat(session.messages)
@@ -2081,7 +2286,9 @@ function _Chat() {
                             className={styles["chat-message-item-images"]}
                             style={
                               {
-                                "--image-count": msgImages.length,
+                                // at most 3 in a row. More pictures go on the
+                                // next row so they do not all get smaller
+                                "--image-count": Math.min(msgImages.length, 3),
                               } as React.CSSProperties
                             }
                           >
@@ -2215,8 +2422,13 @@ function _Chat() {
             {
               <ChatActions
                 uploadImage={uploadImage}
-                setAttachImages={setAttachImages}
-                setUploading={setUploading}
+                clearImages={() =>
+                  updateAttachments({
+                    ...attachmentsRef.current,
+                    images: [],
+                    imageNames: [],
+                  })
+                }
                 showPromptModal={() => setShowPromptModal(true)}
                 scrollToBottom={scrollToBottom}
                 hitBottom={hitBottom}
@@ -2258,12 +2470,16 @@ function _Chat() {
                         className={styles["attach-remove"]}
                         title="Fjern"
                         onClick={() => {
-                          setAttachImages(
-                            attachImages.filter((_, i) => i !== index),
-                          );
-                          setAttachImageNames(
-                            attachImageNames.filter((_, i) => i !== index),
-                          );
+                          const current = attachmentsRef.current;
+                          updateAttachments({
+                            ...current,
+                            images: current.images.filter(
+                              (_, i) => i !== index,
+                            ),
+                            imageNames: current.imageNames.filter(
+                              (_, i) => i !== index,
+                            ),
+                          });
                         }}
                       >
                         <PlusIcon />
@@ -2271,7 +2487,10 @@ function _Chat() {
                     </div>
                   ))}
                   {attachFiles.map((file, index) => (
-                    <div className={styles["attach-item"]} key={`file-${index}`}>
+                    <div
+                      className={styles["attach-item"]}
+                      key={`file-${index}`}
+                    >
                       <div
                         className={styles["attach-item-file"]}
                         title={file.name}
@@ -2300,9 +2519,12 @@ function _Chat() {
                         title="Fjern"
                         onClick={() => {
                           if (file.id) deleteFileBlob(file.id);
-                          setAttachFiles(
-                            attachFiles.filter((_, i) => i !== index),
-                          );
+                          updateAttachments({
+                            ...attachmentsRef.current,
+                            files: attachmentsRef.current.files.filter(
+                              (attached) => attached !== file,
+                            ),
+                          });
                         }}
                       >
                         <PlusIcon />
@@ -2420,15 +2642,40 @@ function _Chat() {
             onClose={() => setViewerAttachment(null)}
           >
             <div className={styles["attachment-viewer"]}>
-              {!viewerUrl ? (
+              {viewerAttachment.mime === DOCX_MIME ? (
+                viewerPages?.length === 0 ? (
+                  <p>Filen kan ikke længere vises.</p>
+                ) : (
+                  <div className={styles["attachment-viewer-pages"]}>
+                    {viewerPages?.map((page, index) => (
+                      <div key={index}>
+                        <img src={page} alt={`Side ${index + 1}`} />
+                        {viewerTexts[index] && (
+                          <PageWords text={viewerTexts[index]} />
+                        )}
+                      </div>
+                    ))}
+                    {viewerPages &&
+                      viewerPages.length <
+                        (viewerAttachment.pageCount ?? 0) && (
+                        <p>
+                          Kun de første {viewerPages.length} af{" "}
+                          {viewerAttachment.pageCount} sider vises.
+                        </p>
+                      )}
+                  </div>
+                )
+              ) : !viewer.url ? (
                 <p>Filen kan ikke længere vises.</p>
               ) : viewerAttachment.mime.startsWith("image/") ? (
-                <img src={viewerUrl} alt="" />
+                <img src={viewer.url} alt="" />
               ) : (
                 <iframe
                   className={styles["attachment-viewer-frame"]}
-                  src={viewerUrl}
+                  src={viewer.url}
                   title={viewerAttachment.name}
+                  // Chrome needs the sandbox off to show PDFs in this frame.
+                  sandbox={viewer.isPdf ? undefined : ""}
                 />
               )}
             </div>
@@ -2441,6 +2688,5 @@ function _Chat() {
 
 export function Chat() {
   const chatStore = useChatStore();
-  const sessionIndex = chatStore.currentSessionIndex;
-  return <_Chat key={sessionIndex}></_Chat>;
+  return <_Chat key={chatStore.currentSession().id}></_Chat>;
 }

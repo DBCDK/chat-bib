@@ -23,6 +23,15 @@ export interface FileAttachment {
   url?: string;
   text?: string;
   preview?: string;
+  // Page pictures are added to requests and backups when needed.
+  images?: string[];
+  // The chat keeps this count so we can check how many pages fit before loading
+  // the pictures.
+  imageCount?: number;
+  // Keep the token cost of each picture with the chat.
+  imageTokens?: number[];
+  // Total pages in the document. Older PDFs stored as text have no page count.
+  pageCount?: number;
 }
 
 export interface MultimodalContent {

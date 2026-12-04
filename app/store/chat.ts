@@ -1,4 +1,13 @@
-import { trimTopic, getMessageTextContent } from "../utils";
+import {
+  trimTopic,
+  getMessageTextContent,
+  getMessageFiles,
+  getMessageContentForApi,
+  withoutPageFiles,
+  isVisionModel,
+  MATERIAL_TOKEN_BUDGET,
+} from "../utils";
+import { loadFileImages } from "../utils/file-store";
 
 import Locale, { getLang } from "../locales";
 import { showToast } from "../components/ui-lib";
@@ -170,6 +179,111 @@ function countMessages(msgs: ChatMessage[]) {
     (pre, cur) => pre + estimateTokenLength(getMessageTextContent(cur)),
     0,
   );
+}
+
+const PAGES_UNREADABLE =
+  "Siderne i en vedhæftet fil kunne ikke indlæses. Prøv igen. Hvis det ikke hjælper, så start en ny chat og vedhæft filen igen.";
+
+// Keep page pictures in IndexedDB so saving each part of a reply doesn't also
+// save the pictures. Load them into a copy of the chat before sending it.
+async function withFilePictures(
+  messages: ChatMessage[],
+  signal: AbortSignal,
+): Promise<ChatMessage[]> {
+  const stopIfAborted = () => {
+    if (signal.aborted) throw new AbortedError("stopped by user");
+  };
+  const firstPictures = messages.findIndex((message) =>
+    getMessageFiles(message).some((file) => file.id && file.imageCount),
+  );
+  if (firstPictures < 0) return messages;
+  const out = messages.slice();
+  const done = new Set<string>();
+  let readTime = 5000;
+  // Start with recent messages. Once the request is full, we can skip reading
+  // older files.
+  const budget = { remaining: MATERIAL_TOKEN_BUDGET };
+  const seenFileTexts = new Set<string>();
+  for (
+    let i = out.length - 1;
+    i >= firstPictures && budget.remaining > 0;
+    i -= 1
+  ) {
+    stopIfAborted();
+    const message = out[i];
+    if (typeof message.content === "string") continue;
+    const content = message.content.slice();
+    for (let j = 0; j < content.length; j += 1) {
+      stopIfAborted();
+      const file = content[j].file;
+      if (!file?.id || done.has(file.id)) continue;
+      if (file.imageTokens?.every((tokens) => tokens > budget.remaining))
+        continue;
+      done.add(file.id);
+      if (!file.imageCount) continue;
+      // A restored chat may already have all the pages.
+      if (file.images?.length && file.images.length >= (file.imageCount ?? 0))
+        continue;
+      let images: string[] | null = null;
+      if (readTime > 0) {
+        // Only time spent waiting for pictures counts toward the five seconds.
+        const start = performance.now();
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          images = await Promise.race([
+            loadFileImages(file.id),
+            new Promise<null>((give) => {
+              timeout = setTimeout(() => give(null), readTime);
+            }),
+          ]);
+        } finally {
+          readTime -= performance.now() - start;
+          clearTimeout(timeout);
+        }
+      }
+      // A backup and IndexedDB may hold different numbers of pages. Use the
+      // longer set.
+      const inline = file.images ?? [];
+      if (images && images.length > inline.length) {
+        content[j] = { ...content[j], file: { ...file, images } };
+      } else if (
+        inline.length === 0 &&
+        file.pageCount &&
+        i === out.length - 1
+      ) {
+        stopIfAborted();
+        // If we can't read any pages from the latest attachment, stop so the
+        // user can try again. A missing file from an older message can be
+        // skipped.
+        throw new Error(PAGES_UNREADABLE);
+      }
+    }
+    out[i] = { ...message, content };
+    stopIfAborted();
+    // No older message has pictures left to load.
+    if (i === firstPictures) break;
+    getMessageContentForApi(out[i], true, seenFileTexts, budget);
+  }
+  return out;
+}
+
+// Skip failed replies when counting messages. Otherwise a retry can push the
+// question and its files out of the chat history sent to the model.
+function shortTermMemoryStart(
+  messages: ChatMessage[],
+  historyMessageCount: number,
+): number {
+  let counted = 0;
+  let start = messages.length;
+  for (
+    let i = messages.length - 1;
+    i >= 0 && counted < historyMessageCount;
+    i -= 1
+  ) {
+    if (!messages[i]?.isError) counted += 1;
+    start = i;
+  }
+  return start;
 }
 
 function fillTemplateWith(input: string, modelConfig: ModelConfig) {
@@ -379,9 +493,9 @@ export const useChatStore = createPersistStore(
         const longTermMemoryPrompts: ChatMessage[] = [];
         const longTermMemoryStartIndex = 0;
 
-        const shortTermMemoryStartIndex = Math.max(
-          0,
-          totalMessageCount - modelConfig.historyMessageCount,
+        const shortTermMemoryStartIndex = shortTermMemoryStart(
+          messages,
+          modelConfig.historyMessageCount,
         );
 
         const memoryStartIndex = shouldSendLongTermMemory
@@ -883,10 +997,10 @@ export const useChatStore = createPersistStore(
           console.error("[Chat] failed ", error);
         };
 
-        // make request
+        let messagesToSend = sendMessages;
         const send = () =>
           api.llm.chat({
-            messages: sendMessages,
+            messages: messagesToSend,
             config: { ...modelConfig, stream: true },
             onUpdate(message) {
               botMessage.streaming = true;
@@ -924,7 +1038,35 @@ export const useChatStore = createPersistStore(
             },
           });
 
-        send();
+        // Let Stop cancel while pictures load. A retry can reuse the pictures.
+        if (
+          !modelConfig.model.startsWith("dbc") &&
+          isVisionModel(modelConfig.model)
+        ) {
+          const preparation = new AbortController();
+          ChatControllerPool.addController(
+            session.id,
+            botMessage.id,
+            preparation,
+          );
+          withFilePictures(sendMessages, preparation.signal)
+            .then((withPictures) => {
+              if (preparation.signal.aborted) {
+                throw new AbortedError("stopped by user");
+              }
+              messagesToSend = withPictures;
+              send();
+            })
+            .catch((error: Error) => {
+              // Show the file error where the answer would appear.
+              if (error.message === PAGES_UNREADABLE) {
+                botMessage.content = PAGES_UNREADABLE;
+              }
+              onChatError(error);
+            });
+        } else {
+          send();
+        }
       },
 
       getMemoryPrompt() {
@@ -984,9 +1126,9 @@ export const useChatStore = createPersistStore(
         const longTermMemoryStartIndex = session.lastSummarizeIndex;
 
         // short term memory
-        const shortTermMemoryStartIndex = Math.max(
-          0,
-          totalMessageCount - modelConfig.historyMessageCount,
+        const shortTermMemoryStartIndex = shortTermMemoryStart(
+          messages,
+          modelConfig.historyMessageCount,
         );
 
         // lets concat send messages, including 4 parts:
@@ -1056,8 +1198,8 @@ export const useChatStore = createPersistStore(
           api = new ClientApi(ModelProvider.GPT);
         }
 
-        // remove error messages if any
-        const messages = session.messages;
+        // Titles and summaries don't need page pictures.
+        const messages = withoutPageFiles(session.messages);
 
         // should summarize topic after chating more than 10 or 50 words
         const SUMMARIZE_MIN_LEN = env.APP === "skolegpt" ? 10 : 50;
