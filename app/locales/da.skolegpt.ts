@@ -700,6 +700,11 @@ const da = {
       SystemPrompt: "Systemprompt (Hvad skal din assistent kunne?)",
       SystemPromptPlaceholder:
         "F.eks. Du er en venlig lektiehjælper i matematik i 5. klasse ...",
+      Upload: "Upload materiale (Dataene bruges kun til denne assistent)",
+      UploadHint: "Tilføj filer (PDF, tekst eller billeder)",
+      UploadWarning: "Upload ikke dokumenter med personoplysninger.",
+      // added after the system prompt when the assistant has uploaded files
+      UploadPrompt: "Svar ud fra det uploadede materiale",
       Advanced: "Avancerede indstillinger",
       Sync: {
         Title: "Brug globale indstillinger",

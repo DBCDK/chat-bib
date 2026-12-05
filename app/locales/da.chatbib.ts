@@ -425,14 +425,19 @@ const da = {
     },
     Config: {
       Avatar: "Bot-avatar",
-      // AvatarHint, the placeholders, SystemPrompt and Advanced are only shown
-      // with MASK_GUIDED_EDITOR (SkoleGPT)
+      // AvatarHint, the placeholders, SystemPrompt, Upload and Advanced are
+      // only shown with MASK_GUIDED_EDITOR (SkoleGPT)
       AvatarHint: "Vælg ikon",
       Name: "Bot-navn",
       NamePlaceholder: "F.eks. Matte-Makker",
       SystemPrompt: "Systemprompt",
       SystemPromptPlaceholder:
         "F.eks. Du er en venlig lektiehjælper i matematik i 5. klasse ...",
+      Upload: "Upload materiale (Dataene bruges kun til denne assistent)",
+      UploadHint: "Tilføj filer (PDF, tekst eller billeder)",
+      UploadWarning: "Upload ikke dokumenter med personoplysninger.",
+      // added after the system prompt when the assistant has uploaded files
+      UploadPrompt: "Svar ud fra det uploadede materiale.",
       Advanced: "Avancerede indstillinger",
       Sync: {
         Title: "Brug global konfiguration",

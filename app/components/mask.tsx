@@ -68,6 +68,7 @@ import {
 } from "@hello-pangea/dnd";
 import { getMessageTextContent } from "../utils";
 import { InputRange } from "./input-range";
+import { hasUploadedFiles, MaskUpload, UploadPromptLabel } from "./mask-upload";
 import { env } from "../utils/appsettings";
 
 // drag and drop helper function
@@ -172,6 +173,8 @@ function SystemPromptField(props: {
     }
   };
 
+  const hasFiles = hasUploadedFiles(props.mask);
+
   return (
     <div className={chatStyle["context-prompt"]} style={{ marginBottom: 4 }}>
       <div className={chatStyle["context-prompt-row"]}>
@@ -185,6 +188,8 @@ function SystemPromptField(props: {
               width: "100%",
               boxSizing: "border-box",
               paddingRight: 32,
+              // room for the upload label at the bottom of the field
+              ...(hasFiles ? { paddingBottom: 40 } : {}),
               ...(systemPromptHidden ? { color: "#d0d0d0" } : {}),
             }}
             rows={5}
@@ -212,6 +217,7 @@ function SystemPromptField(props: {
             }
             className={styles["system-prompt-eye"]}
           />
+          {hasFiles && <UploadPromptLabel />}
         </div>
       </div>
     </div>
@@ -321,6 +327,17 @@ export function MaskConfig(props: {
             updateMask={props.updateMask}
             readonly={props.readonly}
             placeholder={Locale.Mask.Config.SystemPromptPlaceholder}
+          />
+        </div>
+
+        <div className={styles["guided-field"]}>
+          <div className={styles["guided-title"]}>
+            {Locale.Mask.Config.Upload}
+          </div>
+          <MaskUpload
+            mask={props.mask}
+            updateMask={props.updateMask}
+            readonly={props.readonly}
           />
         </div>
 
