@@ -89,6 +89,8 @@
   --chat-input-border: 1px solid #b4b4b0; // Sort-300, tynd grå kant
   // ingen ekstra kant ved klik; den grå kant er der hele tiden
   --chat-input-focus-color: transparent;
+  --tts-switch-off-color: #b4b4b0; // Sort-300
+  --tts-switch-knob-color: #ffffff; // Hvid
 
   /* stroke */
   --border-in-light: 1px solid #b4b4b0; // Sort-300
@@ -122,6 +124,8 @@
   --chat-input-shadow: none;
   --chat-input-border: none;
   --chat-input-focus-color: var(--primary);
+  --tts-switch-off-color: #767671; // Sort-500
+  --tts-switch-knob-color: #eef4e4; // Grøn-100
   // ingen grøn top og bund i pop-up-vinduer i mørk tilstand
   --modal-header-bg: transparent;
   --modal-footer-bg: transparent;
