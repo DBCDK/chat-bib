@@ -39,7 +39,6 @@ const skolegpt: RuntimeEnv = {
   HOMEPAGE_IS_MASKLIST: true,
   STYLE: "skolegpt",
   SCROLLBAR_ON_SCROLL: true,
-  TRASH_DELETE_ICON: true,
   CONFIRM_DELETE_CHAT: true,
   SIDEBAR_INLINE_LOGO: true,
   SIDEBAR_LARGE_BUTTONS: true,
@@ -85,6 +84,9 @@ const skolegpt: RuntimeEnv = {
   // the chat header shows how many tokens SkoleGPT has written in the chat
   // and an estimate of the energy used (usage-meter.tsx)
   USAGE_METER: "true",
+  // a chat in the sidebar has a "⋯" menu ("Omdøb", "Gem", "Slet") instead of
+  // the delete icon (chat-item-menu.tsx)
+  CHAT_ITEM_MENU: "true",
 };
 const chatdbc: RuntimeEnv = {
   APP: "chatdbc",

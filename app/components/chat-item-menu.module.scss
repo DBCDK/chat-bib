@@ -1,0 +1,59 @@
+// "⋯" on a chat in the sidebar and its menu, see chat-item-menu.tsx
+
+// holds the "⋯" button at the top right of the chat
+.menu-anchor {
+  position: absolute;
+  top: 7px; // in line with the chat's name
+  right: 8px;
+  background: inherit;
+}
+
+// the "⋯" IconButton: smaller and without its own white background
+.menu-anchor .menu-button {
+  padding: 4px;
+  background: inherit;
+  opacity: 0;
+}
+
+// shown when the mouse is over the chat, and while the menu is open
+:hover > .menu-anchor .menu-button,
+.menu-open .menu-button {
+  opacity: 1;
+}
+
+// a touch screen has no mouse over, so the button is always shown
+@media (hover: none) {
+  .menu-anchor .menu-button {
+    opacity: 1;
+  }
+}
+
+.menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 200px;
+  padding: 8px;
+  box-sizing: border-box;
+  background: var(--white);
+  border: var(--border-in-light);
+  border-radius: 10px;
+  box-shadow: var(--card-shadow);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 14px;
+
+  &:hover {
+    background: var(--hover-color);
+  }
+}
+
+// "Slet" in red, so it stands out from the other choices
+.menu-item-delete {
+  color: var(--danger-color);
+}
