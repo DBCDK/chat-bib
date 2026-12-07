@@ -110,6 +110,7 @@ import {
 } from "../constant";
 import { Avatar } from "./emoji";
 import { ContextPrompts, MaskAvatar, MaskConfig } from "./mask";
+import { UsageMeter } from "./usage-meter";
 import { useMaskStore } from "../store/mask";
 import { ChatCommandPrefix, useChatCommand, useCommand } from "../command";
 import { ExportMessageModal } from "./exporter";
@@ -1533,6 +1534,9 @@ function _Chat() {
           </div>
         )}
         <div className={styles.topbarButtonContainer}>
+          {!isMobileScreen && env.USAGE_METER && (
+            <UsageMeter session={session} />
+          )}
           {/* SkoleGPT chooses the theme on the Settings page instead */}
           {!env.THEME_IN_SETTINGS && (
             <ChatAction
@@ -1628,19 +1632,9 @@ function _Chat() {
                 />
               </div>
             )}
-            {/* the assistant's name can't be clicked; the chat's name opens
-                the editing */}
             <div
-              className={`window-header-main-title ${
-                env.SHOW_MASK_NAME_IN_HEADER
-                  ? ""
-                  : styles["chat-body-main-title"]
-              }`}
-              onClickCapture={
-                env.SHOW_MASK_NAME_IN_HEADER
-                  ? undefined
-                  : () => setIsEditingMessage(true)
-              }
+              className={`window-header-main-title ${styles["chat-body-main-title"]}`}
+              onClickCapture={() => setIsEditingMessage(true)}
             >
               {env.SHOW_MASK_NAME_IN_HEADER
                 ? session.mask.name
