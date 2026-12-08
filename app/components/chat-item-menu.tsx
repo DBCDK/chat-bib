@@ -1,6 +1,6 @@
 // SkoleGPT (CHAT_ITEM_MENU): a "⋯" button on a chat in the sidebar. It shows
-// when the mouse is over the chat and opens a menu: "Omdøb" (edit the chat),
-// "Gem" (export it as an image) and "Slet" (delete it).
+// when the mouse is over the chat and opens a menu: "Redigere" (edit the chat),
+// "Hent" (export it as an image) and "Slet" (delete it).
 import { CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import styles from "./chat-item-menu.module.scss";
@@ -76,8 +76,8 @@ export function ChatItemMenu(props: {
     useChatItemMenu();
 
   const choices = [
-    { label: "Omdøb", Icon: PencilIcon, onChoose: props.onEdit },
-    { label: "Gem", Icon: ExportIcon, onChoose: props.onExport },
+    { label: "Redigere", Icon: PencilIcon, onChoose: props.onEdit },
+    { label: "Hent", Icon: ExportIcon, onChoose: props.onExport },
     {
       label: "Slet",
       Icon: TrashIcon,

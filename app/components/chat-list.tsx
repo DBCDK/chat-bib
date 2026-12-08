@@ -23,7 +23,7 @@ import { useMobileScreen } from "../utils";
 import { env } from "../utils/appsettings";
 import { ChatItemMenu } from "./chat-item-menu";
 
-// Opens a window from the chat menu ("Omdøb", "Gem") for the chat that is
+// Opens a window from the chat menu ("Redigere", "Hent") for the chat that is
 // selected. It gets its own root on the page, like showModal in ui-lib, so
 // clicks and keys in it don't reach the sidebar. The window's code is only
 // loaded when it is opened.

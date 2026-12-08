@@ -84,8 +84,9 @@ const skolegpt: RuntimeEnv = {
   // the chat header shows how many tokens SkoleGPT has written in the chat
   // and an estimate of the energy used (usage-meter.tsx)
   USAGE_METER: "true",
-  // a chat in the sidebar has a "⋯" menu ("Omdøb", "Gem", "Slet") instead of
-  // the delete icon (chat-item-menu.tsx)
+  // a chat in the sidebar has a "⋯" menu ("Redigere", "Hent", "Slet") instead
+  // of the delete icon (chat-item-menu.tsx). The share icon and the click on
+  // the name in the chat header are then left out, as the menu does the same
   CHAT_ITEM_MENU: "true",
 };
 const chatdbc: RuntimeEnv = {
