@@ -43,7 +43,7 @@ function useChatItemMenu() {
     );
   };
 
-  // while open: closes on a click outside or scrolling
+  // while open: closes on a click outside or Escape
   useEffect(() => {
     if (!open) return;
     const onClickOutside = (e: MouseEvent) => {
@@ -55,12 +55,14 @@ function useChatItemMenu() {
         close();
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
     document.addEventListener("mousedown", onClickOutside);
-    // true: also when the list of chats is scrolled, not only the page
-    window.addEventListener("scroll", close, true);
+    window.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("mousedown", onClickOutside);
-      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("keydown", onKeyDown);
     };
   }, [open, close]);
 
