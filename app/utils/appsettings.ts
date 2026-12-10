@@ -88,6 +88,9 @@ const skolegpt: RuntimeEnv = {
   // of the delete icon (chat-item-menu.tsx). The share icon and the click on
   // the name in the chat header are then left out, as the menu does the same
   CHAT_ITEM_MENU: "true",
+  // light/dark mode is chosen on the Settings page, for the whole app,
+  // instead of with a button at the top of the chat
+  THEME_IN_SETTINGS: "true",
 };
 const chatdbc: RuntimeEnv = {
   APP: "chatdbc",
