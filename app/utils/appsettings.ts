@@ -39,7 +39,6 @@ const skolegpt: RuntimeEnv = {
   HOMEPAGE_IS_MASKLIST: true,
   STYLE: "skolegpt",
   SCROLLBAR_ON_SCROLL: true,
-  TRASH_DELETE_ICON: true,
   CONFIRM_DELETE_CHAT: true,
   SIDEBAR_INLINE_LOGO: true,
   SIDEBAR_LARGE_BUTTONS: true,
@@ -85,6 +84,10 @@ const skolegpt: RuntimeEnv = {
   // the chat header shows how many tokens SkoleGPT has written in the chat
   // and an estimate of the energy used (usage-meter.tsx)
   USAGE_METER: "true",
+  // a chat in the sidebar has a "⋯" menu ("Redigere", "Hent", "Slet") instead
+  // of the delete icon (chat-item-menu.tsx). The share icon and the click on
+  // the name in the chat header are then left out, as the menu does the same
+  CHAT_ITEM_MENU: "true",
   // light/dark mode is chosen on the Settings page, for the whole app,
   // instead of with a button at the top of the chat
   THEME_IN_SETTINGS: "true",

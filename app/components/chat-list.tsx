@@ -1,5 +1,4 @@
 import DeleteIcon from "../icons/delete.svg";
-import TrashIcon from "../icons/trash.svg";
 import BotIcon from "../icons/bot.svg";
 
 import styles from "./home.module.scss";
@@ -18,13 +17,38 @@ import { Path } from "../constant";
 import { MaskAvatar } from "./mask";
 import { Mask } from "../store/mask";
 import { useRef, useEffect } from "react";
+import { createRoot } from "react-dom/client";
 import { showConfirm } from "./ui-lib";
 import { useMobileScreen } from "../utils";
 import { env } from "../utils/appsettings";
+import { ChatItemMenu } from "./chat-item-menu";
+
+// Opens a window from the chat menu ("Redigere", "Hent") for the chat that is
+// selected. It gets its own root on the page, like showModal in ui-lib, so
+// clicks and keys in it don't reach the sidebar. The window's code is only
+// loaded when it is opened.
+async function showChatWindow(
+  load: () => Promise<(props: { onClose: () => void }) => JSX.Element>,
+) {
+  const Window = await load();
+  const div = document.createElement("div");
+  document.body.appendChild(div);
+  const root = createRoot(div);
+  root.render(
+    <Window
+      onClose={() => {
+        root.unmount();
+        div.remove();
+      }}
+    />,
+  );
+}
 
 export function ChatItem(props: {
   onClick?: () => void;
   onDelete?: () => void;
+  onEdit?: () => void;
+  onExport?: () => void;
   title: string;
   count: number;
   hideCount?: boolean;
@@ -94,20 +118,24 @@ export function ChatItem(props: {
             </>
           )}
 
-          <div
-            className={
-              env.TRASH_DELETE_ICON
-                ? `${styles["chat-item-delete"]} ${styles["chat-item-delete-trash"]} no-dark`
-                : styles["chat-item-delete"]
-            }
-            onClickCapture={(e) => {
-              props.onDelete?.();
-              e.preventDefault();
-              e.stopPropagation();
-            }}
-          >
-            {env.TRASH_DELETE_ICON ? <TrashIcon /> : <DeleteIcon />}
-          </div>
+          {env.CHAT_ITEM_MENU ? (
+            <ChatItemMenu
+              onEdit={() => props.onEdit?.()}
+              onExport={() => props.onExport?.()}
+              onDelete={() => props.onDelete?.()}
+            />
+          ) : (
+            <div
+              className={styles["chat-item-delete"]}
+              onClickCapture={(e) => {
+                props.onDelete?.();
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+            >
+              <DeleteIcon />
+            </div>
+          )}
         </div>
       )}
     </Draggable>
@@ -177,6 +205,18 @@ export function ChatList(props: { narrow?: boolean }) {
                   ) {
                     chatStore.deleteSession(i);
                   }
+                }}
+                onEdit={() => {
+                  selectSession(i);
+                  showChatWindow(
+                    async () => (await import("./chat")).EditMessageModal,
+                  );
+                }}
+                onExport={() => {
+                  selectSession(i);
+                  showChatWindow(
+                    async () => (await import("./exporter")).ExportMessageModal,
+                  );
                 }}
                 narrow={props.narrow}
                 mask={item.mask}

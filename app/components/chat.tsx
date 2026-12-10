@@ -1583,7 +1583,8 @@ function _Chat() {
                 }
               />
             )}
-          {true && (
+          {/* with CHAT_ITEM_MENU, export is "Hent" in the chat's menu */}
+          {!env.CHAT_ITEM_MENU && (
             <IconButton
               icon={<ExportIcon />}
               title={Locale.Chat.Actions.Export}
@@ -1608,9 +1609,13 @@ function _Chat() {
                 />
               </div>
             )}
+            {/* with CHAT_ITEM_MENU, editing is "Redigere" in the chat's menu,
+                so the name can't be clicked */}
             <div
-              className={`window-header-main-title ${styles["chat-body-main-title"]}`}
-              onClickCapture={() => setIsEditingMessage(true)}
+              className={`window-header-main-title ${env.CHAT_ITEM_MENU ? "" : styles["chat-body-main-title"]}`}
+              onClickCapture={
+                env.CHAT_ITEM_MENU ? undefined : () => setIsEditingMessage(true)
+              }
             >
               {env.SHOW_MASK_NAME_IN_HEADER
                 ? session.mask.name
