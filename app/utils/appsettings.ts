@@ -85,6 +85,9 @@ const skolegpt: RuntimeEnv = {
   // the chat header shows how many tokens SkoleGPT has written in the chat
   // and an estimate of the energy used (usage-meter.tsx)
   USAGE_METER: "true",
+  // light/dark mode is chosen on the Settings page, for the whole app,
+  // instead of with a button at the top of the chat
+  THEME_IN_SETTINGS: "true",
 };
 const chatdbc: RuntimeEnv = {
   APP: "chatdbc",

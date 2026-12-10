@@ -89,6 +89,8 @@
   --chat-input-border: 1px solid #b4b4b0; // Sort-300, tynd grå kant
   // ingen ekstra kant ved klik; den grå kant er der hele tiden
   --chat-input-focus-color: transparent;
+  --tts-switch-off-color: #b4b4b0; // Sort-300
+  --tts-switch-knob-color: #ffffff; // Hvid
 
   /* stroke */
   --border-in-light: 1px solid #b4b4b0; // Sort-300
@@ -122,6 +124,8 @@
   --chat-input-shadow: none;
   --chat-input-border: none;
   --chat-input-focus-color: var(--primary);
+  --tts-switch-off-color: #767671; // Sort-500
+  --tts-switch-knob-color: #eef4e4; // Grøn-100
   // ingen grøn top og bund i pop-up-vinduer i mørk tilstand
   --modal-header-bg: transparent;
   --modal-footer-bg: transparent;
@@ -455,6 +459,55 @@ pre {
   border: var(--border-in-light);
   box-shadow: var(--card-shadow);
   border-radius: 11px;
+}
+
+// assistentens ikon til venstre for navnet og antal beskeder i toppen af
+// chatten (SHOW_MASK_NAME_IN_HEADER)
+.chat-header-with-avatar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 10px;
+
+  .chat-header-avatar {
+    grid-row: span 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 40px;
+    height: 40px;
+    border: 1px solid rgba(0, 0, 0, 0.1); // samme som stregen under toppen (window.scss)
+    border-radius: 12px;
+
+    // boksen er rammen, så ikonet selv har ingen kant
+    .user-avatar {
+      border: none;
+      box-shadow: none;
+    }
+
+    // robot-ikonet kan ikke skaleres (svg uden viewBox), så det beholder sine
+    // 30px. block fjerner luften under det
+    svg {
+      display: block;
+    }
+
+    // emojien vokser med, fra 18px til 24px. Størrelsen står i billedets
+    // style, så den skaleres her
+    img {
+      transform: scale(1.33);
+    }
+  }
+
+  // assistentens navn
+  .window-header-main-title {
+    font-size: 24px;
+  }
+
+  // "0 beskeder"
+  .window-header-sub-title {
+    color: var(--dark-text); // Sort-500
+  }
 }
 
 .one-line {
