@@ -31,6 +31,7 @@ import { useAppConfig } from "../store/config";
 import { AuthPage } from "./auth";
 import { getClientConfig } from "../config/client";
 import { ClientApi } from "../client/api";
+import { useSkoletubeImport } from "./skoletube-import";
 import { useAccessStore, useChatStore, useUpdateStore } from "../store";
 import { useMaskStore } from "../store/mask";
 import { usePromptStore } from "../store/prompt";
@@ -228,6 +229,7 @@ const loadAsyncGoogleFont = () => {
 
 function Screen() {
   const loadingAssistent = useAssistentFromUrl();
+  const loadingSkoletube = useSkoletubeImport();
   const config = useAppConfig();
   const location = useLocation();
   const isHome = !env.HOMEPAGE_IS_MASKLIST && location.pathname === Path.Home;
@@ -246,7 +248,8 @@ function Screen() {
 
   // Vis kun en loader, mens en assistent fra ?assistent= indlæses,
   // så forsiden ikke blinker, før chatten åbner
-  if (loadingAssistent) {
+  // The SkoleTube import shows it too while it reads the saved data again.
+  if (loadingAssistent || loadingSkoletube) {
     return <Loading />;
   }
 

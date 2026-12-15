@@ -41,6 +41,7 @@ import {
   Popover,
   Select,
   showConfirm,
+  showToast,
 } from "./ui-lib";
 import { Avatar, AvatarPicker } from "./emoji";
 import Locale, { AllLangs, ALL_LANG_OPTIONS, Lang } from "../locales";
@@ -69,6 +70,7 @@ import {
 import { getMessageTextContent } from "../utils";
 import { InputRange } from "./input-range";
 import { env } from "../utils/appsettings";
+import { checkAssistent } from "../utils/skoletube";
 
 // drag and drop helper function
 function reorder<T>(list: T[], startIndex: number, endIndex: number): T[] {
@@ -126,6 +128,61 @@ export function buildSkoletubeShareLink(
   publishUrl.searchParams.set("keyword", "skolegpt assistent");
 
   return publishUrl.toString();
+}
+
+let sharingOnSkoletube = false;
+
+// Uploads the assistant to SkoleTube and opens SkoleTube's publish page in a
+// new tab. The tab opens before the upload because a browser blocks a tab
+// that opens after waiting.
+async function shareOnSkoletube(mask: Mask, hideSystemPrompt: boolean) {
+  if (sharingOnSkoletube) return;
+
+  const checked = checkAssistent({
+    ...mask,
+    hideSystemPrompt,
+    // A chat never uses the settings of an assistant that follows the user's
+    // own, so they are left out of the file.
+    modelConfig: mask.syncGlobalConfig ? undefined : mask.modelConfig,
+  });
+  if ("error" in checked) {
+    showToast(
+      checked.error === "too_long"
+        ? "Assistenten er for lang til at blive delt på SkoleTube. Den må højst have 20 prompts med højst 20.000 tegn i hver og 100.000 tegn i alt. Navnet må højst have 100 tegn."
+        : "Assistenten kan ikke deles på SkoleTube. Den skal have et navn og må kun indeholde tekst, og alle indstillinger skal være udfyldt rigtigt.",
+      undefined,
+      9000,
+    );
+    return;
+  }
+
+  const tab = window.open("", "_blank");
+  if (!tab) {
+    showToast(
+      "SkoleTube kunne ikke åbnes i en ny fane. Tillad pop op-vinduer for SkoleGPT og prøv igen.",
+      undefined,
+      9000,
+    );
+    return;
+  }
+
+  sharingOnSkoletube = true;
+  try {
+    // SkoleTube's page must not be able to reach this page.
+    tab.opener = null;
+    const response = await fetch("/api/skoletube", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(checked.assistent),
+    });
+    if (!response.ok) throw new Error("Sharing failed");
+    tab.location.replace((await response.json()).url);
+  } catch {
+    tab.close();
+    showToast("Assistenten kunne ikke deles på SkoleTube. Prøv igen senere.");
+  } finally {
+    sharingOnSkoletube = false;
+  }
 }
 
 export function MaskAvatar(props: { avatar: string; model?: ModelType }) {
@@ -797,13 +854,16 @@ function ShareMenu(props: { mask: Mask; onDownload?: () => void }) {
           block below. */}
       <div
         className={`${styles["share-menu-item"]} clickable`}
-        onClick={() =>
+        onClick={() => {
+          if (env.ENABLE_SKOLETUBE_SHARING) {
+            return shareOnSkoletube(props.mask, systemPromptHidden);
+          }
           window.open(
             buildSkoletubeShareLink(props.mask, systemPromptHidden),
             "_blank",
             "noopener,noreferrer",
-          )
-        }
+          );
+        }}
       >
         <ShareIcon />
         <span>{Locale.Mask.EditModal.ShareSkoletube}</span>
