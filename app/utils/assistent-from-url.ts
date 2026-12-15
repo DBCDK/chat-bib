@@ -20,7 +20,7 @@ async function waitForHydration(store: any) {
   });
 }
 
-// Samme navn og samme beskeder (prompt) = samme assistent
+// Compare names and messages here. SkoleTube checks settings separately.
 export function isSameAssistent(a: Mask, b: Mask) {
   return (
     a.name === b.name &&

@@ -7,15 +7,14 @@ import {
   SkoletubeImport,
 } from "../utils/skoletube";
 
-// The reasons SkoleTube gives when it refuses a code. Only these are logged.
+// Only log known error names. The full response may contain a token.
 const TOKEN_ERRORS = ["invalid_grant", "invalid_client", "invalid_request"];
 
-// The largest file "Del på SkoleTube" can make: 100,000 characters of at most
-// 3 bytes each.
+// The app allows a JSON length of 100,000. Each unit counted by string.length
+// can take up to three bytes in the file.
 const MAX_FILE_BYTES = 300_000;
 
-// Reads the file from SkoleTube. Gives null when it is larger than any
-// assistant can be, so a huge file is never held in memory.
+// Stop at the size limit so large files do not fill up memory.
 async function readFile(response: Response) {
   const reader = response.body!.getReader();
   const chunks: Uint8Array[] = [];
@@ -32,8 +31,7 @@ async function readFile(response: Response) {
   }
 }
 
-// Fetches the assistant that a pupil opened on SkoleTube. The code works once
-// and state names the media. The secret and the token stay on the server.
+// Exchange the code here so the browser never gets the secret or token.
 async function fetchAssistent(
   code: string | null,
   state: string,
@@ -68,8 +66,7 @@ async function fetchAssistent(
     );
     const token = await tokenResponse.json().catch(() => ({}));
 
-    // State only names the media. The scope of the token is what gives
-    // access to it.
+    // The "state" field names the file. The token must grant access to it.
     if (
       !tokenResponse.ok ||
       typeof token.access_token !== "string" ||
@@ -84,7 +81,7 @@ async function fetchAssistent(
       return failed;
     }
 
-    // The address is fixed so the token is only ever sent to SkoleTube.
+    // Keep the download address fixed so only SkoleTube gets the token.
     const download = await fetch(
       "https://www.skoletube.dk/oauth/lasync/download?" +
         new URLSearchParams({ vkey: state }),
@@ -101,15 +98,13 @@ async function fetchAssistent(
     const file = await readFile(download);
     if (file === null) return { error: "too_long" };
     try {
-      // A file in another text encoding is refused, so no letter is changed.
+      // Reject invalid text so the decoder cannot silently change the prompt.
       const text = new TextDecoder("utf-8", { fatal: true }).decode(file);
       return checkAssistent(JSON.parse(text));
     } catch {
-      // The file is not JSON, or not in the right text encoding.
       return { error: "unsupported" };
     }
   } catch (error: any) {
-    // The cause code tells a network problem from a bad answer.
     log.error(
       `SkoleTube import failed: ${error?.name} ${error?.cause?.code ?? ""}`,
     );
@@ -117,22 +112,19 @@ async function fetchAssistent(
   }
 }
 
-// SkoleTube sends the pupil's browser here. The answer is a tiny page that
-// hands the assistant to the app and then leaves this address at once, so the
-// code is never in a page of the app or in a history entry.
+// Pass the result to the app through sessionStorage. Replace this page so
+// the Back button does not reuse the code.
 export async function GET(req: NextRequest) {
   if (!env.ENABLE_SKOLETUBE_SHARING) return new Response(null, { status: 404 });
 
   const { searchParams } = req.nextUrl;
   const state = searchParams.get("state");
-  // SkoleTube leaves out state when the app was opened without a media item.
-  // Then there is nothing to fetch.
+  // SkoleTube omits "state" when the pupil opens the app without a file.
   if (!state) {
     return new Response(null, { status: 303, headers: { Location: "/" } });
   }
   const result = await fetchAssistent(searchParams.get("code"), state);
-  // "<" is written as an escape so text in the assistant cannot end the
-  // script.
+  // Escape "<" so text in the file cannot close the script tag.
   const json = JSON.stringify(JSON.stringify(result)).replace(/</g, "\\u003c");
   return new Response(
     `<!doctype html><title>SkoleGPT</title><script>try{sessionStorage.setItem("${SKOLETUBE_HANDOVER}",${json})}finally{location.replace("/")}</script>`,
@@ -140,8 +132,7 @@ export async function GET(req: NextRequest) {
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
-        // The app must not see this address, with the code in it, as the
-        // page the pupil came from.
+        // Keep the code out of the next request's Referer header.
         "Referrer-Policy": "no-referrer",
       },
     },

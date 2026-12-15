@@ -82,8 +82,7 @@ const skolegpt: RuntimeEnv = {
   // placeholders, the advanced settings as a fold-out section instead of a
   // checkbox, and a check mark on the save button
   MASK_GUIDED_EDITOR: "true",
-  // share an assistant on SkoleTube and open one that was shared there. only
-  // SkoleGPT is registered at SkoleTube. leave this out of the other apps.
+  // Only SkoleGPT is registered with SkoleTube.
   ENABLE_SKOLETUBE_SHARING: "true",
 };
 const chatdbc: RuntimeEnv = {

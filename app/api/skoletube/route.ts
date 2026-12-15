@@ -8,14 +8,12 @@ function fail(error: string, status: number) {
   return NextResponse.json({ error }, { status });
 }
 
-// Uploads an assistant to SkoleTube as a JSON file. Answers with the link to
-// the page on SkoleTube where the teacher publishes it.
+// Upload the JSON file and return the link the teacher uses to publish it.
 export async function POST(req: Request) {
   if (!env.ENABLE_SKOLETUBE_SHARING) return fail("sharing_failed", 404);
 
-  // All users share one upload limit at SkoleTube. A browser says which site
-  // sent the request, so another site cannot use the limit up. Other clients
-  // can still call this.
+  // All users share one upload limit. Block requests the browser marks as
+  // coming from another site. Scripts can still call this route directly.
   const site = req.headers.get("sec-fetch-site");
   if (site !== null && site !== "same-origin") {
     return fail("sharing_failed", 403);
@@ -33,7 +31,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    // SkoleTube's upload token: the payload and its HMAC signature.
+    // SkoleTube expects us to sign the encoded payload.
     const now = Math.floor(Date.now() / 1000);
     const payload = Buffer.from(
       JSON.stringify({
@@ -68,8 +66,7 @@ export async function POST(req: Request) {
       return fail("sharing_failed", 502);
     }
 
-    // The browser opens this link, so it must be SkoleTube's publish page and
-    // nothing else.
+    // Only send the teacher to SkoleTube's publish page.
     const url = new URL(data.return);
     if (
       url.origin !== "https://www.skoletube.dk" ||
@@ -80,7 +77,6 @@ export async function POST(req: Request) {
     }
     return NextResponse.json({ url: url.href });
   } catch (error: any) {
-    // The cause code tells a network problem from a bad answer.
     log.error(
       `SkoleTube upload failed: ${error?.name} ${error?.cause?.code ?? ""}`,
     );

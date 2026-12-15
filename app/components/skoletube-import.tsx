@@ -22,9 +22,7 @@ const ERRORS = {
     "Assistenten fra SkoleTube indeholder noget, SkoleGPT ikke kan bruge, for eksempel et billede eller en fil.",
 };
 
-// A saved assistant is used again only when every shared part is the same.
-// Settings only count when the assistant does not use the pupil's own. A
-// setting the saved one lacks is filled from the pupil's own, as a chat does.
+// Before comparing, fill in missing values from the pupil's settings.
 function isSame(saved: Mask, mask: Mask) {
   const settings = Object.keys(SETTINGS) as (keyof Mask["modelConfig"])[];
   const savedSettings = {
@@ -43,15 +41,12 @@ function isSame(saved: Mask, mask: Mask) {
   );
 }
 
-// Opens the assistant that /callback fetched from SkoleTube. The pupil sees
-// the name and can read the instructions first. Nothing is saved before the
-// pupil says OK. Returns true while the saved data is read again after OK.
+// Ask the pupil before adding the assistant to their list.
 export function useSkoletubeImport() {
   const navigate = useNavigate();
   const [reading, setReading] = useState(false);
 
   useEffect(() => {
-    // Only SkoleGPT has this. The other apps run none of it.
     if (!env.ENABLE_SKOLETUBE_SHARING) return;
     const handover = sessionStorage.getItem(SKOLETUBE_HANDOVER);
     if (!handover) return;
@@ -71,13 +66,13 @@ export function useSkoletubeImport() {
         ...assistent,
         context: assistent.context.map((message) => createMessage(message)),
         modelConfig: { ...empty.modelConfig, ...assistent.modelConfig },
-        // Without settings in the file the pupil's own settings are used.
+        // If the sync flag is missing, use the file's settings when present.
         syncGlobalConfig: assistent.syncGlobalConfig ?? !assistent.modelConfig,
       } as Mask;
 
-      // The template is put around every message the pupil writes, so it is
-      // shown with the instructions.
+      // Show custom templates because they change what the pupil sends.
       const template = mask.syncGlobalConfig ? "" : mask.modelConfig.template;
+      // The editor treats the first message as the system prompt for any role.
       const instructions = assistent.context
         .filter(
           (message, index) =>
@@ -108,10 +103,8 @@ export function useSkoletubeImport() {
       );
       if (!confirmed) return;
 
-      // Another tab may have saved while the popup was open. Read the saved
-      // data again so this tab does not save its old copy over it. The loading
-      // screen is shown during the read. Anything written in this tab during
-      // the read would be lost when it ends.
+      // Another tab may have saved changes while the popup was open.
+      // Pause edits here while we read the latest chats and assistants.
       setReading(true);
       await Promise.all([
         useMaskStore.persist.rehydrate(),
@@ -121,9 +114,8 @@ export function useSkoletubeImport() {
         !useMaskStore.persist.hasHydrated() ||
         !useChatStore.persist.hasHydrated()
       ) {
-        // After a failed read this tab saves nothing until the page is loaded
-        // again. Load it again and ask the pupil once more. The loading screen
-        // stays until the new page is there.
+        // A failed read blocks saving until the page reloads. Keep the file
+        // so the pupil can try again.
         sessionStorage.setItem(SKOLETUBE_HANDOVER, handover);
         location.reload();
         return;
@@ -136,7 +128,6 @@ export function useSkoletubeImport() {
         maskStore.create(mask);
       const chatStore = useChatStore.getState();
       chatStore.newSession(saved);
-      // The chat is named after the assistant, like one opened from a link.
       chatStore.updateCurrentSession((session) => {
         session.topic = saved.name;
       });
