@@ -119,7 +119,7 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = req.nextUrl;
   const state = searchParams.get("state");
-  // SkoleTube omits "state" when the pupil opens the app without a file.
+  // SkoleTube omits "state" when the student opens the app without a file.
   if (!state) {
     return new Response(null, { status: 303, headers: { Location: "/" } });
   }

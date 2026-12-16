@@ -22,7 +22,7 @@ const ERRORS = {
     "Assistenten fra SkoleTube indeholder noget, SkoleGPT ikke kan bruge, for eksempel et billede eller en fil.",
 };
 
-// Before comparing, fill in missing values from the pupil's settings.
+// Before comparing, fill in missing values from the student's settings.
 function isSame(saved: Mask, mask: Mask) {
   const settings = Object.keys(SETTINGS) as (keyof Mask["modelConfig"])[];
   const savedSettings = {
@@ -42,7 +42,7 @@ function isSame(saved: Mask, mask: Mask) {
   );
 }
 
-// Ask the pupil before adding the assistant to their list.
+// Ask the student before adding the assistant to their list.
 export function useSkoletubeImport() {
   const navigate = useNavigate();
   const [reading, setReading] = useState(false);
@@ -72,7 +72,7 @@ export function useSkoletubeImport() {
         lockSystemPrompt: assistent.hideSystemPrompt,
       } as Mask;
 
-      // Show custom templates because they change what the pupil sends.
+      // Show custom templates because they change what the student sends.
       const template = mask.syncGlobalConfig ? "" : mask.modelConfig.template;
       // The editor treats the first message as the system prompt for any role.
       const instructions = assistent.context
@@ -117,7 +117,7 @@ export function useSkoletubeImport() {
         !useChatStore.persist.hasHydrated()
       ) {
         // A failed read blocks saving until the page reloads. Keep the file
-        // so the pupil can try again.
+        // so the student can try again.
         sessionStorage.setItem(SKOLETUBE_HANDOVER, handover);
         location.reload();
         return;

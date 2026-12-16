@@ -138,7 +138,7 @@ async function shareOnSkoletube(mask: Mask, hideSystemPrompt: boolean) {
   const checked = checkAssistent({
     ...mask,
     hideSystemPrompt,
-    // Leave out the teacher's settings if the pupil will use their own.
+    // Leave out the teacher's settings if the student will use their own.
     modelConfig: mask.syncGlobalConfig ? undefined : mask.modelConfig,
   });
   if ("error" in checked) {
