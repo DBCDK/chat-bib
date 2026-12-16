@@ -35,6 +35,7 @@ function isSame(saved: Mask, mask: Mask) {
     saved.lang === mask.lang &&
     !!saved.hideContext === !!mask.hideContext &&
     !!saved.hideSystemPrompt === !!mask.hideSystemPrompt &&
+    !!saved.lockSystemPrompt === !!mask.lockSystemPrompt &&
     !!saved.syncGlobalConfig === !!mask.syncGlobalConfig &&
     (mask.syncGlobalConfig ||
       settings.every((key) => savedSettings[key] === mask.modelConfig[key]))
@@ -68,6 +69,7 @@ export function useSkoletubeImport() {
         modelConfig: { ...empty.modelConfig, ...assistent.modelConfig },
         // If the sync flag is missing, use the file's settings when present.
         syncGlobalConfig: assistent.syncGlobalConfig ?? !assistent.modelConfig,
+        lockSystemPrompt: assistent.hideSystemPrompt,
       } as Mask;
 
       // Show custom templates because they change what the pupil sends.

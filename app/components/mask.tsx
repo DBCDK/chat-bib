@@ -225,6 +225,14 @@ function SystemPromptField(props: {
     }
   };
 
+  if (props.mask.lockSystemPrompt) {
+    return (
+      <div style={{ color: "var(--dark-text)" }}>
+        Systemprompten var skjult ved deling.
+      </div>
+    );
+  }
+
   return (
     <div className={chatStyle["context-prompt"]} style={{ marginBottom: 4 }}>
       <div className={chatStyle["context-prompt-row"]}>
@@ -383,6 +391,7 @@ export function MaskConfig(props: {
               advanced view of the other apps. The system prompt has its own
               field above, so the list starts after it */}
           <ContextPrompts
+            hidden={props.mask.lockSystemPrompt}
             context={props.mask.context.slice(1)}
             updateContext={(updater) => {
               const [systemPrompt, ...rest] = props.mask.context;
@@ -712,7 +721,9 @@ function ContextPromptItem(props: {
 export function ContextPrompts(props: {
   context: ChatMessage[];
   updateContext: (updater: (context: ChatMessage[]) => void) => void;
+  hidden?: boolean;
 }) {
+  if (props.hidden) return null;
   const context = props.context;
 
   const addContextPrompt = (prompt: ChatMessage, i: number) => {
@@ -961,6 +972,7 @@ function CopyButton(props: { onClone: () => void }) {
 function ShareButton(props: { mask: Mask; onDownload?: () => void }) {
   const { open, setOpen, anchorRef } = useFooterMenu();
   const { onDownload } = props;
+  if (props.mask.lockSystemPrompt) return null;
 
   return (
     <div ref={anchorRef} className={styles["share-button-anchor"]}>
@@ -1145,7 +1157,8 @@ export function MaskPage() {
   };
 
   const downloadAll = () => {
-    downloadAs(JSON.stringify(masks.filter((v) => !v.builtin)), FileName.Masks);
+    const own = masks.filter((v) => !v.builtin && !v.lockSystemPrompt);
+    downloadAs(JSON.stringify(own), FileName.Masks);
   };
 
   const importFromFile = () => {
