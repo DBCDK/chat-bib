@@ -40,8 +40,6 @@ import AttachIcon from "../icons/attach.svg";
 import PluginIcon from "../icons/plugin.svg";
 import LightIcon from "../icons/light.svg";
 import DarkIcon from "../icons/dark.svg";
-import SpeakerTtsIcon from "../icons/speaker-Tts.svg";
-import SpeakerTtsOffIcon from "../icons/speaker-tts-off.svg";
 import CopyTextIcon from "../icons/copy-text.svg";
 import AutoIcon from "../icons/auto.svg";
 import BottomIcon from "../icons/bottom.svg";
@@ -110,6 +108,7 @@ import {
 } from "../constant";
 import { Avatar } from "./emoji";
 import { ContextPrompts, MaskAvatar, MaskConfig } from "./mask";
+import { UsageMeter } from "./usage-meter";
 import { useMaskStore } from "../store/mask";
 import { ChatCommandPrefix, useChatCommand, useCommand } from "../command";
 import { ExportMessageModal } from "./exporter";
@@ -765,8 +764,8 @@ function _Chat() {
     isVisionModel(session.mask.modelConfig.model);
 
   // This reads new chat answers out loud by itself, but only for skolegpt,
-  // and only once the user turns on the auto read button in the chat
-  // header. All the play buttons in this chat share the same tts object
+  // and only once the user turns on the "Læs alle svar op" switch under the
+  // chat input. All the play buttons in this chat share the same tts object
   // below, so only the button for the answer that is playing lights up.
   const autoTts = config.autoTts;
   const tts = useTts();
@@ -1533,41 +1532,25 @@ function _Chat() {
           </div>
         )}
         <div className={styles.topbarButtonContainer}>
-          <ChatAction
-            onClick={nextTheme}
-            //  text={Locale.Chat.InputActions.Theme[theme]}
-            icon={
-              <>
-                {theme === Theme.Auto ? (
-                  <AutoIcon />
-                ) : theme === Theme.Light ? (
-                  <LightIcon />
-                ) : theme === Theme.Dark ? (
-                  <DarkIcon />
-                ) : null}
-              </>
-            }
-          />
-          {env.ENABLE_TTSASR && (
-            <IconButton
-              className={styles.ttsToggleButton}
+          {!isMobileScreen && env.USAGE_METER && (
+            <UsageMeter session={session} />
+          )}
+          {/* SkoleGPT chooses the theme on the Settings page instead */}
+          {!env.THEME_IN_SETTINGS && (
+            <ChatAction
+              onClick={nextTheme}
+              //  text={Locale.Chat.InputActions.Theme[theme]}
               icon={
-                autoTts ? (
-                  <SpeakerTtsIcon style={{ width: 16, height: 16 }} />
-                ) : (
-                  <SpeakerTtsOffIcon style={{ width: 16, height: 16 }} />
-                )
+                <>
+                  {theme === Theme.Auto ? (
+                    <AutoIcon />
+                  ) : theme === Theme.Light ? (
+                    <LightIcon />
+                  ) : theme === Theme.Dark ? (
+                    <DarkIcon />
+                  ) : null}
+                </>
               }
-              title={
-                autoTts
-                  ? "Automatisk oplæsning er slået til"
-                  : "Læs svar højt automatisk"
-              }
-              onClick={() => {
-                const next = !autoTts;
-                config.update((c) => (c.autoTts = next));
-                if (!next) stopTts();
-              }}
             />
           )}
           {!env.DISABLE_MULTI_LLM && !multiLlmStarted && (
@@ -1600,7 +1583,8 @@ function _Chat() {
                 }
               />
             )}
-          {true && (
+          {/* with CHAT_ITEM_MENU, export is "Hent" in the chat's menu */}
+          {!env.CHAT_ITEM_MENU && (
             <IconButton
               icon={<ExportIcon />}
               title={Locale.Chat.Actions.Export}
@@ -1612,10 +1596,26 @@ function _Chat() {
         </div>
 
         {!isMobileScreen && (
-          <div className={`window-header-title ${styles["chat-body-title"]}`}>
+          <div
+            className={`window-header-title ${styles["chat-body-title"]} ${
+              env.SHOW_MASK_NAME_IN_HEADER ? "chat-header-with-avatar" : ""
+            }`}
+          >
+            {env.SHOW_MASK_NAME_IN_HEADER && (
+              <div className="chat-header-avatar">
+                <MaskAvatar
+                  avatar={session.mask.avatar}
+                  model={session.mask.modelConfig.model}
+                />
+              </div>
+            )}
+            {/* with CHAT_ITEM_MENU, editing is "Redigere" in the chat's menu,
+                so the name can't be clicked */}
             <div
-              className={`window-header-main-title ${styles["chat-body-main-title"]}`}
-              onClickCapture={() => setIsEditingMessage(true)}
+              className={`window-header-main-title ${env.CHAT_ITEM_MENU ? "" : styles["chat-body-main-title"]}`}
+              onClickCapture={
+                env.CHAT_ITEM_MENU ? undefined : () => setIsEditingMessage(true)
+              }
             >
               {env.SHOW_MASK_NAME_IN_HEADER
                 ? session.mask.name
@@ -2384,9 +2384,33 @@ function _Chat() {
               />
             </label>
           </div>
+          {env.ENABLE_TTSASR && (
+            // SkoleGPT: right under the chat input, the disclaimer at the left
+            // and the switch that reads all answers out loud at the right. It
+            // is in the same box as the input, so it never slides under it
+            <div className={styles["chat-input-footer"]}>
+              <div className={styles["chat-disclaimer"]}>
+                {env.CHAT_DISCLAIMER}
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={!!autoTts}
+                className={styles["auto-tts-switch"]}
+                onClick={() => {
+                  const next = !autoTts;
+                  config.update((c) => (c.autoTts = next));
+                  if (!next) stopTts();
+                }}
+              >
+                Læs alle svar op
+                <span className={styles["auto-tts-track"]} aria-hidden="true" />
+              </button>
+            </div>
+          )}
         </div>
       )}
-      {env.CHAT_DISCLAIMER && (
+      {!env.ENABLE_TTSASR && env.CHAT_DISCLAIMER && (
         <div className={styles["chat-disclaimer"]}>{env.CHAT_DISCLAIMER}</div>
       )}
       {showExport && (

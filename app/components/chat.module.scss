@@ -994,6 +994,87 @@
   color: var(--chat-disclaimer-color, #767671);
 }
 
+// SkoleGPT: the row below sits in the same box as the chat input, so the box
+// puts it under the input and moves the input up when the row gets taller
+.chat-input-panel-container:has(> .chat-input-footer) {
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: var(--chat-disclaimer-margin-bottom, 5px);
+}
+
+// the disclaimer at the left and the "Læs alle svar op" switch at the right,
+// as wide as the chat input
+.chat-input-footer {
+  display: flex;
+  flex-wrap: wrap; // on a narrow screen the switch gets its own line
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+  width: 100%;
+  max-width: 860px; // same as .chat-input-panel
+  margin-top: 14px;
+  padding: 0 12px; // same as .chat-input-panel-inner, so it lines up
+  box-sizing: border-box;
+
+  .chat-disclaimer {
+    flex: 1 1 200px;
+    margin: 0;
+    text-align: left;
+  }
+}
+
+.auto-tts-switch {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  margin-left: auto; // stays at the right, also on its own line
+  gap: 8px;
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: inherit;
+  font-size: var(--chat-disclaimer-font-size, 10px);
+  color: var(--black);
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid var(--button-color, var(--primary));
+    outline-offset: 3px;
+    border-radius: 4px;
+  }
+}
+
+// the switch itself: grey when off, orange with the dot to the right when on
+.auto-tts-track {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  border-radius: 8px;
+  // the SkoleGPT theme sets the colors for light and dark mode
+  background: var(--tts-switch-off-color, #b4b4b0);
+  transition: background 0.2s;
+
+  &::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--tts-switch-knob-color, #ffffff);
+    transition: transform 0.2s;
+  }
+}
+
+.auto-tts-switch[aria-checked="true"] .auto-tts-track {
+  background: var(--button-color, var(--primary)); // Orange-500
+
+  &::after {
+    transform: translateX(12px);
+  }
+}
+
 @media only screen and (max-width: 600px) {
   .chat-input {
     font-size: 16px;
@@ -1024,11 +1105,6 @@
   svg {
     display: block;
   }
-}
-
-.ttsToggleButton {
-  // nudge right so it's centered between the light/dark mode button and the share button
-  margin-left: 8px;
 }
 
 .multi-llm-grid {

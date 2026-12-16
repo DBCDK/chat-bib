@@ -285,13 +285,6 @@
   opacity: 1;
 }
 
-// Rød skraldespand (slås til med TRASH_DELETE_ICON i appsettings)
-.chat-item-delete-trash {
-  top: 2px;
-  right: 2px;
-  color: var(--danger-color);
-}
-
 .chat-item-info {
   display: flex;
   justify-content: space-between;
