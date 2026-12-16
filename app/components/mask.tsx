@@ -41,6 +41,7 @@ import {
   Popover,
   Select,
   showConfirm,
+  showToast,
 } from "./ui-lib";
 import { Avatar, AvatarPicker } from "./emoji";
 import Locale, { AllLangs, ALL_LANG_OPTIONS, Lang } from "../locales";
@@ -70,6 +71,7 @@ import { getMessageTextContent } from "../utils";
 import { InputRange } from "./input-range";
 import { MaskAdvancedSettings } from "./mask-advanced";
 import { env } from "../utils/appsettings";
+import { checkAssistent } from "../utils/skoletube";
 
 // drag and drop helper function
 function reorder<T>(list: T[], startIndex: number, endIndex: number): T[] {
@@ -108,7 +110,7 @@ export function buildSkoletubeShareLink(
     ? getMessageTextContent(mask.context[0]).trim()
     : "";
 
-  // SkoleTube needs embed_code, so we wrap the launch page in an iframe.
+  // The older sharing option embeds the launch page in an iframe.
   const launchLink = buildAssistantParamLink(
     mask,
     Path.Skoletube,
@@ -116,7 +118,6 @@ export function buildSkoletubeShareLink(
   );
   const embedCode = `<iframe src="${launchLink}" width="100%" height="400" frameborder="0"></iframe>`;
 
-  // Open SkoleTube's publish page with this assistant prefilled.
   const publishUrl = new URL("https://www.skoletube.dk/media/publish/");
   publishUrl.searchParams.set("method", "embed");
   publishUrl.searchParams.set("embed_code", embedCode);
@@ -127,6 +128,58 @@ export function buildSkoletubeShareLink(
   publishUrl.searchParams.set("keyword", "skolegpt assistent");
 
   return publishUrl.toString();
+}
+
+let sharingOnSkoletube = false;
+
+async function shareOnSkoletube(mask: Mask, hideSystemPrompt: boolean) {
+  if (sharingOnSkoletube) return;
+
+  const checked = checkAssistent({
+    ...mask,
+    hideSystemPrompt,
+    // Leave out the teacher's settings if the student will use their own.
+    modelConfig: mask.syncGlobalConfig ? undefined : mask.modelConfig,
+  });
+  if ("error" in checked) {
+    showToast(
+      checked.error === "too_long"
+        ? "Assistenten er for lang til at blive delt på SkoleTube. Den må højst have 20 prompts med højst 20.000 tegn i hver og 100.000 tegn i alt. Navnet må højst have 100 tegn."
+        : "Assistenten kan ikke deles på SkoleTube. Den skal have et navn og må kun indeholde tekst, og alle indstillinger skal være udfyldt rigtigt.",
+      undefined,
+      9000,
+    );
+    return;
+  }
+
+  // Open the tab during the click. Browsers may block it after the upload.
+  const tab = window.open("", "_blank");
+  if (!tab) {
+    showToast(
+      "SkoleTube kunne ikke åbnes i en ny fane. Tillad pop op-vinduer for SkoleGPT og prøv igen.",
+      undefined,
+      9000,
+    );
+    return;
+  }
+
+  sharingOnSkoletube = true;
+  try {
+    // Prevent the new tab from changing this page.
+    tab.opener = null;
+    const response = await fetch("/api/skoletube", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(checked.assistent),
+    });
+    if (!response.ok) throw new Error("Sharing failed");
+    tab.location.replace((await response.json()).url);
+  } catch {
+    tab.close();
+    showToast("Assistenten kunne ikke deles på SkoleTube. Prøv igen senere.");
+  } finally {
+    sharingOnSkoletube = false;
+  }
 }
 
 export function MaskAvatar(props: { avatar: string; model?: ModelType }) {
@@ -172,6 +225,14 @@ function SystemPromptField(props: {
       });
     }
   };
+
+  if (props.mask.lockSystemPrompt) {
+    return (
+      <div style={{ color: "var(--dark-text)" }}>
+        Systemprompten var skjult ved deling.
+      </div>
+    );
+  }
 
   return (
     <div className={chatStyle["context-prompt"]} style={{ marginBottom: 4 }}>
@@ -621,7 +682,9 @@ function ContextPromptItem(props: {
 export function ContextPrompts(props: {
   context: ChatMessage[];
   updateContext: (updater: (context: ChatMessage[]) => void) => void;
+  hidden?: boolean;
 }) {
+  if (props.hidden) return null;
   const context = props.context;
 
   const addContextPrompt = (prompt: ChatMessage, i: number) => {
@@ -736,9 +799,7 @@ export function ContextPrompts(props: {
   );
 }
 
-// The share options shown in the "Del" popover: SkoleTube, a copyable link,
-// a QR code of that same link and, with MASK_COPY_BUTTON, download as a file.
-// Uses the existing link builders.
+// For SkoleTube, SkoleGPT uploads JSON. Other apps still share a link.
 function ShareMenu(props: { mask: Mask; onDownload?: () => void }) {
   const [showQr, setShowQr] = useState(false);
   const globalConfig = useAppConfig();
@@ -754,18 +815,18 @@ function ShareMenu(props: { mask: Mask; onDownload?: () => void }) {
 
   return (
     <div className={styles["share-menu"]}>
-      {/* SKOLETUBE OFF. The share on SkoleTube option is turned off until
-          release day. To turn it back on remove the comment marks around the
-          block below. */}
       <div
         className={`${styles["share-menu-item"]} clickable`}
-        onClick={() =>
+        onClick={() => {
+          if (env.ENABLE_SKOLETUBE_SHARING) {
+            return shareOnSkoletube(props.mask, systemPromptHidden);
+          }
           window.open(
             buildSkoletubeShareLink(props.mask, systemPromptHidden),
             "_blank",
             "noopener,noreferrer",
-          )
-        }
+          );
+        }}
       >
         <ShareIcon />
         <span>{Locale.Mask.EditModal.ShareSkoletube}</span>
@@ -872,6 +933,7 @@ function CopyButton(props: { onClone: () => void }) {
 function ShareButton(props: { mask: Mask; onDownload?: () => void }) {
   const { open, setOpen, anchorRef } = useFooterMenu();
   const { onDownload } = props;
+  if (props.mask.lockSystemPrompt) return null;
 
   return (
     <div ref={anchorRef} className={styles["share-button-anchor"]}>
@@ -1056,7 +1118,8 @@ export function MaskPage() {
   };
 
   const downloadAll = () => {
-    downloadAs(JSON.stringify(masks.filter((v) => !v.builtin)), FileName.Masks);
+    const own = masks.filter((v) => !v.builtin && !v.lockSystemPrompt);
+    downloadAs(JSON.stringify(own), FileName.Masks);
   };
 
   const importFromFile = () => {
