@@ -72,6 +72,20 @@ pipeline {
                     }
                 }
             }
+            post {
+                failure {
+                    script {
+                        if (env.BRANCH_NAME == 'main') {
+                            slackSend(
+                                channel: 'skolegpt',
+                                color: 'warning',
+                                message: "🚨 Hov, supply-chain gate fejler for ${JOB_NAME} #${BUILD_NUMBER} 🚨 ${BUILD_URL}",
+                                tokenCredentialId: 'slack-global-integration-token'
+                            )
+                        }
+                    }
+                }
+            }
         }
         stage('Build image') {
             steps { script {
