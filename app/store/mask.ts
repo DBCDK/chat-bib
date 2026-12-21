@@ -15,6 +15,9 @@ export type Mask = {
   name: string;
   hideContext?: boolean;
   hideSystemPrompt?: boolean;
+  // Set when an assistant arrives from SkoleTube with a hidden prompt. Then
+  // the editor shows none of its prompts and it cannot be shared or exported.
+  lockSystemPrompt?: boolean;
   context: ChatMessage[];
   syncGlobalConfig?: boolean;
   modelConfig: ModelConfig;

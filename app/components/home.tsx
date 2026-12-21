@@ -31,6 +31,7 @@ import { useAppConfig } from "../store/config";
 import { AuthPage } from "./auth";
 import { getClientConfig } from "../config/client";
 import { ClientApi } from "../client/api";
+import { useSkoletubeImport } from "./skoletube-import";
 import { useAccessStore, useChatStore, useUpdateStore } from "../store";
 import { useMaskStore } from "../store/mask";
 import { usePromptStore } from "../store/prompt";
@@ -74,8 +75,7 @@ const JumpToChat = dynamic(
   },
 );
 
-// SKOLETUBE OFF. The SkoleTube page is turned off until release day. To turn it
-// back on remove the comment marks around the block below.
+// Older SkoleTube links still open this page in an iframe.
 const SkoletubeLaunch = dynamic(
   async () => (await import("./skoletube-launch")).SkoletubeLaunch,
   {
@@ -228,6 +228,7 @@ const loadAsyncGoogleFont = () => {
 
 function Screen() {
   const loadingAssistent = useAssistentFromUrl();
+  const loadingSkoletube = useSkoletubeImport();
   const config = useAppConfig();
   const location = useLocation();
   const isHome = !env.HOMEPAGE_IS_MASKLIST && location.pathname === Path.Home;
@@ -244,9 +245,8 @@ function Screen() {
     }
   }, []);
 
-  // Vis kun en loader, mens en assistent fra ?assistent= indlæses,
-  // så forsiden ikke blinker, før chatten åbner
-  if (loadingAssistent) {
+  // Keep the home page from flashing before the chat opens.
+  if (loadingAssistent || loadingSkoletube) {
     return <Loading />;
   }
 
@@ -284,8 +284,6 @@ function Screen() {
                 path={Path.NewChat}
                 element={env.MASKS_ONLY ? <JumpToChat /> : <NewChat />}
               />
-              {/* SKOLETUBE OFF. Turned off until release day. To turn it back
-                  on remove the comment marks around the line below. */}
               <Route path={Path.Skoletube} element={<SkoletubeLaunch />} />
               <Route path={Path.Masks} element={<MaskPage />} />
               <Route path={Path.Chat} element={<Chat />} />

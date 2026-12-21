@@ -47,6 +47,7 @@ export function MaskAdvancedSettings(props: {
       {/* the prompts with a role (system, user, assistant), as in the
           advanced view of the other apps */}
       <ContextPrompts
+        hidden={props.mask.lockSystemPrompt}
         context={props.mask.context.slice(1)}
         updateContext={updateContext}
       />

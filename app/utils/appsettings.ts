@@ -91,6 +91,8 @@ const skolegpt: RuntimeEnv = {
   // light/dark mode is chosen on the Settings page, for the whole app,
   // instead of with a button at the top of the chat
   THEME_IN_SETTINGS: "true",
+  // Only SkoleGPT is registered with SkoleTube.
+  ENABLE_SKOLETUBE_SHARING: "true",
 };
 const chatdbc: RuntimeEnv = {
   APP: "chatdbc",
