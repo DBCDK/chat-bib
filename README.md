@@ -36,3 +36,18 @@ The development server is slightly different from deployment. To run the deploye
 npm run build
 npm start
 ```
+
+## Sharing assistants on SkoleTube
+
+Set these variables on the SkoleGPT server. For local testing, add them to `.env.local`. Keep both secrets out of Git.
+
+**When a user shares an assistant**
+
+* `SKOLETUBE_PARTNER_ID` tells SkoleTube which app is uploading the assistant.
+* SkoleGPT uses `SKOLETUBE_SECRET` to create a token that expires after five minutes. SkoleTube checks the token to verify that the upload comes from SkoleGPT.
+
+**When a user opens a shared assistant**
+
+* `SKOLETUBE_REDIRECT_URI` is the address SkoleTube sends the user to with a temporary code. It must match the URL registered with SkoleTube exactly, for example `https://chat.skolegpt.dk/callback`.
+* `SKOLETUBE_CLIENT_ID` tells SkoleTube which app is asking to download the assistant.
+* SkoleGPT sends `SKOLETUBE_CLIENT_SECRET` along with the client ID and the temporary code. SkoleTube checks these details before giving SkoleGPT an access token to download the file.
